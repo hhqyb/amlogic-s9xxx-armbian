@@ -1,0 +1,48 @@
+AI3399-C (Signway RK3399, compatible "signway,rk3399-ai3399c-lvds") board fixes
+================================================================================
+This image was rebuilt from https://github.com/ophub/amlogic-s9xxx-armbian with
+the ai3399-c board customisation from this fork.  All three fixes are applied
+at image build time and need no manual setup on the board:
+
+1) I2C0 bus clock 400 kHz -> 20 kHz
+   - /boot/dtb/rockchip/rk3399-ai3399-c.dtb is patched in place:
+     node /i2c@ff3c0000 clock-frequency = <20000> (was <400000>).
+   - /boot/dtb/rockchip/rk3399-ai3399-c-400khz.dtb is kept as the untouched
+     400 kHz reference blob; /boot/armbianEnv.txt fdtfile stays
+     rockchip/rk3399-ai3399-c.dtb.
+   - Verify: od -An -tx1 /proc/device-tree/i2c@ff3c0000/clock-frequency
+             expected: 00 00 4e 20
+   - Re-apply after a kernel package update (armbian-update replaces /boot/dtb):
+       ai3399c-patch-dtb /boot/dtb/rockchip/rk3399-ai3399-c.dtb
+     (optionally save the original first; then reboot).
+   - Rollback: cp /boot/dtb/rockchip/rk3399-ai3399-c-400khz.dtb \
+                  /boot/dtb/rockchip/rk3399-ai3399-c.dtb && reboot
+
+2) Onboard MCU watchdog feed (I2C0 address 0x70, write 0x20 0x01 every 10 s)
+   - Script : /usr/local/sbin/ai3399c-mcu-feed
+   - Service: /etc/systemd/system/ai3399c-mcu-feed.service  (enabled)
+   - Without this feed the onboard MCU power-cycles the board after ~5 min.
+   - Check: systemctl status ai3399c-mcu-feed
+            journalctl -u ai3399c-mcu-feed | tail      (feed_ok=N every 60 s)
+   - Rollback: systemctl disable --now ai3399c-mcu-feed   (300 s reset returns)
+
+3) RTC sync and clock rollback guard
+   - /usr/local/sbin/ai3399c-rtc-sync + ai3399c-rtc-sync.service/.timer
+     write the system UTC time to /dev/rtc0 (HYM8563) and /dev/rtc1 (RK808)
+     1 min after boot and every 5 min; logs tag [ai3399c-rtc].
+   - /etc/systemd/system/fake-hwclock-load.service.d/20-ai3399c-clock.conf
+     makes fake-hwclock-load run only if /etc/fake-hwclock.data is NEWER than
+     the current system time, so a stale shutdown timestamp can never step
+     the clock backwards when the RTC is ahead.
+   - Check: systemctl list-timers ai3399c-rtc-sync.timer
+            journalctl -u ai3399c-rtc-sync | tail
+            systemctl status fake-hwclock-load   (Result=exec-condition when skipped)
+   - Rollback (guard): rm /etc/systemd/system/fake-hwclock-load.service.d/20-ai3399c-clock.conf
+                       systemctl daemon-reload
+
+4) Image build customisation lives in the fork repository:
+   - build-armbian/armbian-files/different-files/ai3399-c/rootfs/...
+   - build-armbian/armbian-files/different-files/ai3399-c/rootfs/etc/armbian-board-release.conf
+     (adjust_kernel_files_cmd hooks the DTB patch and enables the units)
+   - .github/workflows/build-ai3399c-trixie-server.yml builds and publishes
+     the image (Release asset + .sha256).

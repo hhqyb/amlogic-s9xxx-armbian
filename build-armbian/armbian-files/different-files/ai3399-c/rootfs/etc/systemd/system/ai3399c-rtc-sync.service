@@ -1,0 +1,11 @@
+[Unit]
+Description=AI3399-C RTC sync (system clock -> /dev/rtc*)
+Documentation=file:///root/AI3399C-FIX-NOTES.txt
+After=local-fs.target
+ConditionPathExists=/proc/device-tree/compatible
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u /usr/local/sbin/ai3399c-rtc-sync
+StandardOutput=journal
+StandardError=journal

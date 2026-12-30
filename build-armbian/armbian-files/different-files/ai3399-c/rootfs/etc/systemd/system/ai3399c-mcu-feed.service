@@ -1,0 +1,19 @@
+[Unit]
+Description=AI3399-C onboard MCU watchdog feed (I2C0 0x70)
+Documentation=file:///root/AI3399C-FIX-NOTES.txt
+After=local-fs.target
+ConditionPathExists=/proc/device-tree/compatible
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /usr/local/sbin/ai3399c-mcu-feed
+# A missed feed lets the onboard MCU reset the board after ~5 minutes, so
+# keep retrying forever (e.g. if I2C0 needs a moment at boot).
+Restart=always
+RestartSec=3
+StartLimitIntervalSec=0
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

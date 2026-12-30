@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Feed the AI3399-C onboard MCU watchdog on I2C0.
+
+The AI3399-C board has an onboard MCU that power-cycles the SoC about 5 minutes
+after the last watchdog feed if nothing feeds it.  On I2C0 (controller
+ff3c0000, /dev/i2c-0) address 0x70 expects a plain two-byte write 0x20 0x01.
+This daemon performs that transaction every 10 seconds and logs a heartbeat
+counter every 6 feeds (60 s).  It exits on the first failed write so systemd
+can restart it (see ai3399c-mcu-feed.service).
+
+The bus must run at 20 kHz (see ai3399c-patch-dtb); at the mainline 400 kHz
+default the transfers time out and the board resets.
+"""
+
+import fcntl
+import os
+import sys
+import time
+from pathlib import Path
+
+ADAPTER = Path("/sys/bus/i2c/devices/i2c-0")
+COMPATIBLE = Path("/proc/device-tree/compatible")
+I2C_SLAVE = 0x0703
+MCU_ADDRESS = 0x70
+FEED = bytes((0x20, 0x01))
+INTERVAL_SECONDS = 10.0
+REPORT_EVERY = 6
+TAG = "[ai3399c-mcu]"
+
+
+def log(message):
+    print("%s %s" % (TAG, message), flush=True)
+
+
+def check_platform():
+    try:
+        compat = COMPATIBLE.read_bytes().split(b"\0")
+    except OSError as exc:
+        return "cannot read device-tree compatible: %s" % exc
+    if not any(part.startswith(b"signway,") and b"rk3399" in part for part in compat):
+        return "device tree is not an AI3399-C (compatible: %s)" % ", ".join(
+            part.decode("ascii", "replace") for part in compat if part)
+    try:
+        parts = ADAPTER.resolve(strict=True).parts
+    except OSError as exc:
+        return "i2c-0 adapter is missing: %s" % exc
+    if not any(part.startswith("ff3c0000.") for part in parts):
+        return "i2c-0 is not the ff3c0000 (I2C0) controller: %s" % ADAPTER
+    return None
+
+
+def main():
+    problem = check_platform()
+    if problem:
+        log("refusing to run: %s" % problem)
+        return 1
+
+    fd = os.open("/dev/i2c-0", os.O_WRONLY)
+    try:
+        fcntl.ioctl(fd, I2C_SLAVE, MCU_ADDRESS)
+        count = 0
+        while True:
+            try:
+                written = os.write(fd, FEED)
+            except OSError as exc:
+                log("feed error after feed_ok=%d: %s" % (count, exc))
+                return 1
+            if written != len(FEED):
+                log("short feed write (%d/%d) after feed_ok=%d" % (written, len(FEED), count))
+                return 1
+            count += 1
+            if count > 0 and (count - 1) % REPORT_EVERY == 0:
+                log("feed_ok=%d" % count)
+            time.sleep(INTERVAL_SECONDS)
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

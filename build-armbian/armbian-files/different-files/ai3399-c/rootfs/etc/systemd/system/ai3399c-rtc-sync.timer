@@ -1,0 +1,12 @@
+[Unit]
+Description=Sync AI3399-C RTCs with the system clock every 5 minutes
+Documentation=file:///root/AI3399C-FIX-NOTES.txt
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

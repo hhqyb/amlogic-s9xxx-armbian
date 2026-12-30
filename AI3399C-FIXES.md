@@ -1,0 +1,66 @@
+# AI3399-C 修复说明（fork 自 ophub/amlogic-s9xxx-armbian）
+
+本 fork 只为 Signway **AI3399-C**（RK3399，DTB `rk3399-ai3399-c.dtb`，compatible
+`signway,rk3399-ai3399c-lvds`）增加三项板级修复，并通过 GitHub Actions 自动编译、发布镜像。
+
+## 修复内容
+
+| # | 问题 | 修复 | 落点 |
+|---|------|------|------|
+| 1 | I2C0 在主线 400 kHz 下长时间运行报错、偶发卡死 | `/i2c@ff3c0000` 的 `clock-frequency` 改为 `20000`（与厂商 Android 固件一致），原始 400 kHz DTB 另存为 `rk3399-ai3399-c-400khz.dtb` | rebuild 阶段由 `adjust_kernel_files_cmd()` 调用 `ai3399c-patch-dtb` 原地改写 `/boot/dtb/rockchip/rk3399-ai3399-c.dtb` |
+| 2 | 不喂狗时约 300 秒被板载 MCU 复位 | 新增 `ai3399c-mcu-feed.service`：每 10 秒向 I2C0 地址 `0x70` 写入 `0x20 0x01`，写失败由 systemd 自动重启 | `/usr/local/sbin/ai3399c-mcu-feed`、`/etc/systemd/system/ai3399c-mcu-feed.service`（已 enable） |
+| 3 | RTC 不同步 / 旧关机时间回拨系统时钟 | `ai3399c-rtc-sync.timer` 开机 1 分钟及之后每 5 分钟把系统 UTC 写入 `/dev/rtc0`（HYM8563）和 `/dev/rtc1`（RK808）；`fake-hwclock-load.service` drop-in 仅在 `/etc/fake-hwclock.data` 比当前系统时间**更新**时才加载 | `/usr/local/sbin/ai3399c-rtc-sync`、`ai3399c-rtc-sync.service/.timer`、`fake-hwclock-load.service.d/20-ai3399c-clock.conf` |
+
+所有文件都在仓库内：
+
+```
+build-armbian/armbian-files/different-files/ai3399-c/
+├── rootfs/etc/armbian-board-release.conf          # adjust_kernel_files 钩子：改 DTB、设权限、enable 单元
+├── rootfs/etc/systemd/system/ai3399c-mcu-feed.service
+├── rootfs/etc/systemd/system/ai3399c-rtc-sync.service
+├── rootfs/etc/systemd/system/ai3399c-rtc-sync.timer
+├── rootfs/etc/systemd/system/fake-hwclock-load.service.d/20-ai3399c-clock.conf
+├── rootfs/root/AI3399C-FIX-NOTES.txt              # 板上说明与回退命令
+└── rootfs/usr/local/sbin/ai3399c-{mcu-feed,rtc-sync,patch-dtb}
+```
+
+`rebuild` 会在 `copy_files` 阶段把 `different-files/ai3399-c/rootfs/` 覆盖进目标 rootfs，
+在 `replace_kernel` 阶段解包内核自带 DTB 后调用 `adjust_kernel_files_cmd()` 完成 DTB 改写与单元启用。
+
+## 编译与发布
+
+工作流：`.github/workflows/build-ai3399c-trixie-server.yml`
+
+- 触发方式 1：Actions → *Build AI3399-C patched Armbian (trixie)* → Run workflow
+  （可选 `release_tag`、`kernel`、`fstype`、`base_image_url`）。
+- 触发方式 2：推送标签 `git tag ai3399c-v1.0 && git push origin ai3399c-v1.0`。
+
+流程：下载上游通用 arm64 底包（`Armbian_27.02.0-trunk_trixie_arm64_6.18.68.img.gz`，
+可用 `base_image_url` 覆盖）→ `sudo ./rebuild -b ai3399-c -k 6.18.y -u stable -t ext4`
+（内核取自 `ophub/kernel` 最新 stable）→ 挂载成品镜像校验 DTB 与 rootfs 文件 →
+生成 `.sha256` → `gh release create/upload` 发布到本 fork 的 Releases（`--latest`）。
+
+## 板上校验
+
+```bash
+# DTB 20 kHz
+od -An -tx1 /proc/device-tree/i2c@ff3c0000/clock-frequency   # 00 00 4e 20
+# 喂狗
+systemctl status ai3399c-mcu-feed
+journalctl -u ai3399c-mcu-feed | tail       # [ai3399c-mcu] feed_ok=N，每 60 s 递增
+# RTC 同步 / 防回拨
+systemctl list-timers ai3399c-rtc-sync.timer
+journalctl -u ai3399c-rtc-sync | tail       # [ai3399c-rtc] rtc0: set ... (was ...)
+systemctl status fake-hwclock-load          # 跳过时 Result=exec-condition
+uptime                                      # 应稳定超过 300 s
+```
+
+## 注意事项与回退
+
+- `armbian-update` 更新内核会替换 `/boot/dtb`，重启前需重新执行
+  `ai3399c-patch-dtb /boot/dtb/rockchip/rk3399-ai3399-c.dtb`（或直接把
+  `rk3399-ai3399-c-400khz.dtb` 还原为对照）。
+- 回退喂狗：`systemctl disable --now ai3399c-mcu-feed`（300 秒复位会回来，仅用于诊断）。
+- 回退回拨保护：删除 `fake-hwclock-load.service.d/20-ai3399c-clock.conf` 后
+  `systemctl daemon-reload`。
+- 完整说明见板内 `/root/AI3399C-FIX-NOTES.txt`。
