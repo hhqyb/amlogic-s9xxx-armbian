@@ -7,6 +7,9 @@ this image ships fake-hwclock instead of util-linux hwclock, so nothing keeps
 the RTCs in step with the system time.  Run by ai3399c-rtc-sync.timer every
 5 minutes and shortly after boot; the 20-ai3399c-clock.conf drop-in for
 fake-hwclock-load keeps a stale saved time from overriding a newer RTC.
+
+Note on the kernel ABI: `struct rtc_time` uses 0-based tm_mon (0..11) and
+tm_yday (0..365); the RTC drivers reject 1-based values with -EINVAL.
 """
 
 import fcntl
@@ -36,9 +39,9 @@ def is_ai3399c():
 
 def rtc_tm_to_text(vals):
     sec, minute, hour, mday, mon, year, _wday, _yday, _dst = vals
-    if year < 100 or mon < 1 or mon > 12:
+    if year < 100 or mon < 0 or mon > 11 or mday < 1 or mday > 31:
         return "invalid"
-    return "%04d-%02d-%02d %02d:%02d:%02d UTC" % (year + 1900, mon, mday, hour, minute, sec)
+    return "%04d-%02d-%02d %02d:%02d:%02d UTC" % (year + 1900, mon + 1, mday, hour, minute, sec)
 
 
 def read_rtc(fd):
@@ -47,11 +50,13 @@ def read_rtc(fd):
     return struct.unpack("9i", bytes(buf))
 
 
-def set_rtc(fd, epoch):
-    tm = time.gmtime(epoch)
-    vals = (tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon,
-            tm.tm_year - 1900, tm.tm_wday, tm.tm_yday, 0)
-    fcntl.ioctl(fd, RTC_SET_TIME, struct.pack("9i", *vals))
+def pack_tm(epoch):
+    t = time.gmtime(epoch)
+    # struct rtc_time: sec, min, hour, mday, mon(0-11), year(-1900),
+    #                  wday(0-6, Sunday=0), yday(0-365), isdst
+    return struct.pack("9i", t.tm_sec, t.tm_min, t.tm_hour, t.tm_mday,
+                       t.tm_mon - 1, t.tm_year - 1900, (t.tm_wday + 1) % 7,
+                       t.tm_yday - 1, 0)
 
 
 def main():
@@ -73,26 +78,19 @@ def main():
     for dev in devices:
         name = dev.name
         try:
-            fd = os.open(str(dev), os.O_RDONLY)
+            fd = os.open(str(dev), os.O_RDWR)
         except OSError as exc:
             log("%s: cannot open (%s)" % (name, exc))
             failed += 1
             continue
         try:
             try:
-                before = read_rtc(fd)
-                before_text = rtc_tm_to_text(before)
+                before_text = rtc_tm_to_text(read_rtc(fd))
             except OSError as exc:
                 before_text = "unreadable (%s)" % exc
-            try:
-                set_rtc(fd, now)
-            except OSError as exc:
-                # Some kernels require the RTC node to be opened for writing.
-                os.close(fd)
-                fd = os.open(str(dev), os.O_RDWR)
-                set_rtc(fd, now)
-            after = rtc_tm_to_text(read_rtc(fd))
-            log("%s: set %s (was %s)" % (name, after, before_text))
+            fcntl.ioctl(fd, RTC_SET_TIME, pack_tm(now))
+            after_text = rtc_tm_to_text(read_rtc(fd))
+            log("%s: set %s (was %s)" % (name, after_text, before_text))
         except OSError as exc:
             log("%s: failed to set time (%s)" % (name, exc))
             failed += 1
