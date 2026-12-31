@@ -139,3 +139,32 @@ U-Boot 损坏时仍需用 `ai3399c-maskrom`（或短接点）进 MaskROM 兜底�
   `/dev/mmcblk1p1` 删除 `SKIP`，所以下次插卡上电仍进入恢复台；也可以直接拔卡上电启动 eMMC。
 - 限制：eMMC 里的 U-Boot/引导被刷坏时，是否能用卡启动取决于 BootROM 是否优先选择 SD（RK3399 卡上引导区
   已备好，理论可行）；无论如何短接点/`ai3399c-maskrom` 的 MaskROM 兜底仍然有效。
+
+## 附：4G 模组（mini-PCIe USB QMI，YUGA CLM920）
+
+板子的 mini-PCIe 插槽只走 USB 2.0，4G 模组是 **USB QMI 模组**（`05c6:9025`，域格 CLM920），
+与 PCIe 控制器无关（PCIe PHY 在该板上不工作，官方 Android DTB 亦为 disabled）。主线 Armbian
+没有厂商 `rk-modem` 驱动，模组的供电/复位脚默认无人驱动，因此默认不上电、`lsusb` 看不到模组。
+
+参照官方 Android DTB 的 `rk-modem` 节点：
+
+```
+4G,vbat-gpio  = <&gpio1 3 GPIO_ACTIVE_HIGH>   # GPIO1_A3：模组供电
+4G,reset-gpio = <&gpio1 2 GPIO_ACTIVE_HIGH>   # GPIO1_A2：复位（高有效）
+```
+
+镜像里新增：
+
+| 内容 | 说明 |
+|---|---|
+| `/usr/local/sbin/ai3399c-4g-power` + `ai3399c-4g-power.service` | 开机时通过 GPIO sysfs 找到 `gpio1` 芯片基址，导出 line 3（vbat）与 line 2（reset）：reset 拉低 → vbat 拉高 → 1s 后 reset 高脉冲 1s → 拉低释放，随后最多等 20s 确认 USB 出现 `05c6` 设备（未出现则再补一次复位脉冲）。服务 enabled，`RemainAfterExit=yes`，排在 `network-pre.target` 之前。 |
+| `/usr/local/sbin/ai3399c-4g` | 辅助命令：`status`（GPIO/USB/wwan0/mmcli 状态）、`power`（手动重新上电复位）、`connect <APN> [名字]`（创建并启用 NetworkManager GSM 连接）、`disconnect [名字]`。 |
+| ModemManager + libqmi-utils | 由工作流在 `rootfs` 中 chroot `apt-get install` 预装并 `systemctl enable ModemManager.service`（`mmcli`、`qmicli` 可用；NetworkManager 已自带，通过 ModemManager 管理 wwan）。 |
+
+实测（6.18.71）：服务或手动脚本执行后约 15–20 秒模组在 USB 枚举为 `05c6:9025`
+（YUGA Incorporated / Shanghai Yuge），内核自动加载 `qmi_wwan`，生成 `cdc-wdm0` 与 `wwan0`。
+SIM 卡需插在模组卡槽，并在板上用 `ai3399c-4g connect <APN>`（或 `nmcli`/`mmcli`）拨号；
+未插 SIM 时 `mmcli -L` 仍可看到模组，但无法注册网络。
+
+注意：开机时 4G 模组枚举需要约 15–20 秒，期间 `mmcli -L`/`ai3399c-4g status` 可能暂时看不到模组；
+`ai3399c-4g-status` 可通过 `systemctl status ai3399c-4g-power` 或 `journalctl -u ai3399c-4g-power` 查看结果。

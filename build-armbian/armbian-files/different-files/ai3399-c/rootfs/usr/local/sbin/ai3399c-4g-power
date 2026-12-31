@@ -1,0 +1,84 @@
+#!/bin/sh
+# Power on and reset the onboard 4G LTE modem of the AI3399-C board.
+#
+# The modem sits in the mini-PCIe slot but is a USB 2.0 QMI device
+# (YUGA CLM920: 05c6:9025 -> qmi_wwan -> cdc-wdm0 + wwan0).  The vendor
+# Android DTB describes it as:
+#   4G,vbat-gpio  = <&gpio1 3 GPIO_ACTIVE_HIGH>   # GPIO1_A3: module supply
+#   4G,reset-gpio = <&gpio1 2 GPIO_ACTIVE_HIGH>   # GPIO1_A2: reset (active high)
+# Mainline Armbian has no rk-modem driver, so drive both lines through the
+# GPIO sysfs interface (CONFIG_GPIO_SYSFS=y).  Kernel global GPIO number =
+# gpiochip base + pin offset.
+
+log() { echo "[ai3399c-4g] $*"; }
+
+find_gpio1_base() {
+    for d in /sys/class/gpio/gpiochip*; do
+        [ -f "$d/label" ] || continue
+        if [ "$(cat "$d/label" 2>/dev/null)" = "gpio1" ]; then
+            cat "$d/base" 2>/dev/null
+            return 0
+        fi
+    done
+    return 1
+}
+
+gpio_out() {
+    g="$1"; v="$2"
+    if [ ! -d "/sys/class/gpio/gpio${g}" ]; then
+        echo "${g}" > /sys/class/gpio/export 2>/dev/null || true
+        i=0
+        while [ ! -d "/sys/class/gpio/gpio${g}" ] && [ "$i" -lt 20 ]; do
+            sleep 0.1; i=$((i + 1))
+        done
+    fi
+    [ -d "/sys/class/gpio/gpio${g}" ] || return 1
+    echo out > "/sys/class/gpio/gpio${g}/direction" 2>/dev/null || true
+    echo "${v}" > "/sys/class/gpio/gpio${g}/value" 2>/dev/null || true
+}
+
+BASE=$(find_gpio1_base) || { log "ERROR: gpio1 gpiochip not found"; exit 1; }
+VBAT=$((BASE + 3))
+RST=$((BASE + 2))
+log "gpio1 base=${BASE}: vbat=gpio${VBAT}, reset=gpio${RST}"
+
+# Reset low, power on the module, wait for the supply to settle, then pulse
+# reset (active high): high 1 s -> low.
+gpio_out "${RST}" 0
+gpio_out "${VBAT}" 1
+sleep 1
+gpio_out "${RST}" 1
+sleep 1
+gpio_out "${RST}" 0
+log "vbat=1, reset pulsed (high 1s -> low)"
+
+modem_seen() {
+    for f in /sys/bus/usb/devices/*/idVendor; do
+        [ -f "$f" ] || continue
+        [ "$(cat "$f" 2>/dev/null)" = "05c6" ] && return 0
+    done
+    return 1
+}
+
+i=0
+while [ "$i" -lt 20 ]; do
+    if modem_seen; then
+        log "4G modem enumerated on USB (05c6)"
+        exit 0
+    fi
+    sleep 1; i=$((i + 1))
+done
+log "modem not seen after 20s, re-pulsing reset"
+gpio_out "${RST}" 1
+sleep 1
+gpio_out "${RST}" 0
+i=0
+while [ "$i" -lt 15 ]; do
+    if modem_seen; then
+        log "4G modem enumerated on USB (05c6) after retry"
+        exit 0
+    fi
+    sleep 1; i=$((i + 1))
+done
+log "WARNING: 4G modem did not enumerate (module/SIM absent or hardware issue)"
+exit 0

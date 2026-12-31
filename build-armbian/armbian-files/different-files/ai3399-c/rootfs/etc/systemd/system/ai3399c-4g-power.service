@@ -1,0 +1,16 @@
+[Unit]
+Description=Power on and reset the AI3399-C onboard 4G LTE modem (GPIO1_A3 vbat, GPIO1_A2 reset)
+Documentation=file:///root/AI3399C-FIX-NOTES.txt
+After=local-fs.target systemd-udevd.service
+Before=network-pre.target NetworkManager.service ModemManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ai3399c-4g-power
+RemainAfterExit=yes
+TimeoutStartSec=60
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

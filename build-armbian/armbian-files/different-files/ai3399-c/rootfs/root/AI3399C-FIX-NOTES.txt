@@ -116,3 +116,24 @@ at image build time and need no manual setup on the board:
      can also simply pull the TF card and power-cycle to boot eMMC.
    - If eMMC's U-Boot is still intact, it scans the card first; if eMMC boot
      is damaged, the card also carries its own bootloader copy for BootROM.
+
+8) Onboard 4G LTE modem (mini-PCIe slot, USB QMI module YUGA CLM920)
+   - The mini-PCIe slot is wired as USB 2.0 only; the modem enumerates as
+     05c6:9025 -> qmi_wwan -> /dev/cdc-wdm0 + wwan0 (not PCIe).
+   - Mainline Armbian has no rk-modem driver, so ai3399c-4g-power.service
+     drives the vendor GPIOs via sysfs at boot:
+       GPIO1_A3 (gpio1 line 3): module supply (vbat), active high
+       GPIO1_A2 (gpio1 line 2): reset, active high
+     Sequence: reset low -> vbat high -> 1 s -> reset high 1 s -> reset low;
+     then waits up to 20 s for the 05c6 USB id (re-pulses once if needed).
+   - The image also ships ModemManager + libqmi-utils (mmcli, qmicli) and
+     NetworkManager. Helper: /usr/local/sbin/ai3399c-4g
+       ai3399c-4g status             # GPIO / USB / wwan0 / mmcli state
+       ai3399c-4g power              # re-run power + reset now
+       ai3399c-4g connect <APN> [name]   # create + bring up NM GSM connection
+       ai3399c-4g disconnect [name]
+     Or manually: mmcli -L; nmcli connection add type gsm ifname '*' \
+       con-name 4g apn <APN>; nmcli connection up 4g
+   - Enumeration takes ~15-20 s after boot; check
+     journalctl -u ai3399c-4g-power.  An inserted SIM with the correct APN is
+     required for a data connection.

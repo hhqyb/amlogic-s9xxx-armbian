@@ -1,0 +1,97 @@
+#!/bin/bash
+#===========================================================================
+# ai3399c-4g - power/status/connect helper for the AI3399-C onboard 4G modem
+#
+# The modem is a USB QMI device (YUGA CLM920, 05c6:9025) in the mini-PCIe
+# slot.  ai3399c-4g-power.service powers it on and resets it at boot; this
+# tool shows its state and creates NetworkManager GSM connections on top of
+# ModemManager (both installed in the image).
+#
+# Usage:
+#   ai3399c-4g status
+#   ai3399c-4g power
+#   ai3399c-4g connect <APN> [connection-name]
+#   ai3399c-4g disconnect [connection-name]
+#===========================================================================
+set -u
+
+usage() {
+    awk 'NR == 1 { next }
+         /^#====/ { c++; if (c == 2) exit; next }
+         { sub(/^# ?/, ""); print }' "$0"
+    exit "${1:-0}"
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+    -h|--help|help) usage 0 ;;
+esac
+
+case "$cmd" in
+    status)
+        echo "== GPIO (gpio1-2 reset, gpio1-3 vbat) =="
+        gbase=""
+        for d in /sys/class/gpio/gpiochip*; do
+            [ -f "$d/label" ] && [ "$(cat "$d/label" 2>/dev/null)" = "gpio1" ] && gbase=$(cat "$d/base")
+        done
+        if [ -n "$gbase" ]; then
+            vbat=$((gbase + 3)); rst=$((gbase + 2))
+            echo "gpio1 base=$gbase  vbat=gpio${vbat}  reset=gpio${rst}"
+            if [ -d "/sys/class/gpio/gpio${vbat}" ]; then
+                echo "vbat=$(cat /sys/class/gpio/gpio${vbat}/value 2>/dev/null) reset=$(cat /sys/class/gpio/gpio${rst}/value 2>/dev/null)"
+            else
+                echo "GPIO not exported yet"
+            fi
+        else
+            echo "gpio1 chip not found"
+        fi
+        echo "== USB =="
+        vid=$(cat /sys/bus/usb/devices/*/idVendor 2>/dev/null | grep -c '^05c6$' || true)
+        if [ "${vid:-0}" -gt 0 ]; then
+            for d in /sys/bus/usb/devices/*; do
+                [ "$(cat "$d/idVendor" 2>/dev/null)" = "05c6" ] && echo "modem: $(basename "$d") $(cat "$d/idVendor")/$(cat "$d/idProduct") $(cat "$d/product" 2>/dev/null) $(cat "$d/manufacturer" 2>/dev/null)"
+            done
+        else
+            echo "modem: not enumerated (05c6 not on USB) -- run 'ai3399c-4g power'"
+        fi
+        echo "== interfaces =="
+        ls /dev/cdc-wdm* 2>/dev/null || echo "no /dev/cdc-wdm*"
+        ip -br link 2>/dev/null | grep -E 'wwan|usb|eth' || true
+        echo "== ModemManager =="
+        if command -v mmcli >/dev/null 2>&1; then
+            mmcli -L 2>&1
+            for m in /org/freedesktop/ModemManager1/Modem/*; do
+                [ -e "$m" ] || continue
+                idx="${m##*/}"
+                mmcli -m "$idx" 2>&1 | grep -E '^\s+(State|Signal|Operator|Manufacturer|Model|Revision|Access technology|SIM|Registered|Enabled|Method)' | head -15
+                break
+            done
+        else
+            echo "mmcli not installed"
+        fi
+        echo "== ai3399c-4g-power.service =="
+        systemctl is-enabled ai3399c-4g-power.service 2>&1
+        systemctl is-active ai3399c-4g-power.service 2>&1
+        ;;
+    power)
+        exec /usr/local/sbin/ai3399c-4g-power
+        ;;
+    connect)
+        apn="${2:-}"
+        name="${3:-4g}"
+        [ -n "$apn" ] || { echo "用法: ai3399c-4g connect <APN> [连接名]" >&2; exit 1; }
+        if ! command -v nmcli >/dev/null 2>&1; then
+            echo "错误: 未安装 NetworkManager (nmcli)" >&2; exit 1
+        fi
+        nmcli radio wwan on 2>/dev/null || true
+        nmcli connection delete "$name" >/dev/null 2>&1 || true
+        nmcli connection add type gsm ifname '*' con-name "$name" apn "$apn" || exit 1
+        nmcli connection up "$name"
+        ;;
+    disconnect)
+        nmcli connection down "${2:-4g}"
+        ;;
+    *)
+        echo "未知命令: $cmd" >&2
+        usage 1 ;;
+esac
