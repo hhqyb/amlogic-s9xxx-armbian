@@ -67,18 +67,26 @@ uptime                                      # 应稳定超过 300 s
 
 ## 附：命令进入 MaskROM
 
-镜像内提供 `/usr/local/sbin/ai3399c-maskrom`（root 运行，读写 `/dev/mem` 的 `0xFF320300`）：
+镜像内提供 `/usr/local/sbin/ai3399c-maskrom`（root 运行）。这台板子有两种进入 BootROM
+USB 下载模式的方法，主机侧枚举结果完全一样（`USB\VID_2207&PID_330C`），但只有第一种
+能用刷机工具：
 
 ```bash
-ai3399c-maskrom status    # 查看 boot-mode 寄存器与 USB-C OTG 状态
-ai3399c-maskrom enter     # 写 0xEF08A53C 并复位，进入 RK3399 BootROM MaskROM
-ai3399c-maskrom arm       # 仅写入魔术字（下次任意复位生效，可 cancel 撤销）
-ai3399c-maskrom cancel    # 恢复 BOOT_NORMAL(0x5242C300)
+ai3399c-maskrom status       # IDB 状态、备份、0xFF320300、USB-C OTG 状态
+ai3399c-maskrom enter        # 【推荐】完整 MaskROM：备份并清零 eMMC IDB(LBA 64, 32KiB)，然后复位
+ai3399c-maskrom restore-idb  # 未重启前把备份写回 IDB（撤销）
+ai3399c-maskrom enter --reg  # 【受限】按 REC 键 / 写 0xEF08A53C 那条路，仅诊断用
+ai3399c-maskrom arm | cancel # 寄存器方式：只写魔术字 / 恢复 BOOT_NORMAL(0x5242C300)
 ```
 
-原理：RK3399 用 PMUGRF_OS_REG0 `0xFF320300` 传递下次启动模式，`0xEF08A53C`
-（BOOT_BROM_DOWNLOAD）会让 idbloader 里的 TPL 把控制权交还 BootROM，从而进入 USB
-MaskROM（主机 `lsusb` 显示 `2207:330c`，`rkdeveloptool ld` 显示 `Maskrom`）。主线
-Linux/PSCI 不解析 `reboot loader/maskrom`，主线 U-Boot 也无 rockusb，所以板上命令只能
-走这条寄存器路线。前提：先把 USB-C OTG（J13）接到主机；退出 MaskROM 需断电重启或由
-主机端复位/刷写。
+- **`enter`（soft，完整 MaskROM）**：等价于短接 SIM 卡座附近那两个测试点（eMMC CLK–GND）。
+  清零 eMMC LBA 64 处的 IDB 后，BootROM 下次上电找不到合法引导，遍历完所有启动介质后回落
+  到完整 MaskROM —— 此时 RKDevTool 的“下载Boot”/`rkdeveloptool db` 才能成功。
+  原 32 KiB 会先备份到 `/boot/ai3399c-idb-backup.bin`（含 `.sha256`）；进入后板子无法再启动
+  Linux，正常刷一次镜像（会重写 idbloader/IDB）即可恢复。
+- **`enter --reg`（受限 MaskROM）**：写 `0xFF320300=0xEF08A53C`（与长按 REC 键上电效果相同，
+  TPL 把控制权交还 BootROM）。能枚举成 2207:330c，但 RKDevTool 会在“下载Boot”的最后
+  2 字节 CRC 块超时失败（日志 `Boot_VendorRequest ... Total(N*2048+2), Sended(N*2048)`，
+  `err=121/79/31`），只能看设备、不能刷写——已实测并对照历史日志确认。
+- 前提：先把 USB-C OTG（J13）接到主机；MaskROM 无串口无网络，退出靠断电重启或主机端
+  刷写/复位。插着可启动的 TF 卡时 BootROM 可能优先从 TF 启动，不确定就先拔掉 TF 卡。

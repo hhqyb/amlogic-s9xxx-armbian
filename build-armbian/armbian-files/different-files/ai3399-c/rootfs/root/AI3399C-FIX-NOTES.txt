@@ -48,12 +48,25 @@ at image build time and need no manual setup on the board:
      the image (Release asset + .sha256).
 
 5) Entering BootROM MaskROM (USB download) from Linux by command
-   - Helper: /usr/local/sbin/ai3399c-maskrom (bash; needs root + /dev/mem)
-       ai3399c-maskrom status    # show boot-mode register (0xFF320300) + USB-C OTG state
-       ai3399c-maskrom enter     # write 0xEF08A53C to 0xFF320300 and reset -> MaskROM
-       ai3399c-maskrom arm       # only write the magic (takes effect on next reset)
-       ai3399c-maskrom cancel    # restore BOOT_NORMAL (0x5242C300)
-   - Verified on this board: after "enter" the board stops booting Linux and the
-     host enumerates USB 2207:330c ("Rockusb Device", Fuzhou Rockchip) = MaskROM.
+   - Helper: /usr/local/sbin/ai3399c-maskrom (bash; needs root)
+       ai3399c-maskrom status      # IDB state, backup, 0xFF320300, USB-C OTG state
+       ai3399c-maskrom enter       # FULL MaskROM: backup+zero eMMC IDB (LBA 64, 32 KiB), reset
+       ai3399c-maskrom restore-idb # write the saved IDB back (undo before rebooting)
+       ai3399c-maskrom enter --reg # RESTRICTED MaskROM via 0xFF320300=0xEF08A53C
+       ai3399c-maskrom arm | cancel# register method magic only / BOOT_NORMAL restore
+   - Both modes enumerate identically on the host (USB 2207:330c "Rockusb Device"),
+     but only the "soft" mode is usable for flashing:
+       soft = same effect as shorting the two test pads near the SIM slot
+              (eMMC CLK to GND): BootROM finds no valid IDB and falls back to
+              the complete MaskROM; RKDevTool "下载Boot" / rkdeveloptool db work.
+       reg  = same as holding the REC key: restricted download state; RKDevTool
+              fails at "下载Boot" on the final 2-byte CRC chunk
+              (Boot_VendorRequest err 121/79; Total(N*2048+2), Sended(N*2048)).
+   - "enter" saves the original 32 KiB IDB area to /boot/ai3399c-idb-backup.bin
+     (+ .sha256) before zeroing.  After entering, the board no longer boots
+     Linux until an image is flashed (which rewrites the IDB) or the IDB is
+     restored from the host.
    - Connect USB-C OTG (J13) to the host first; MaskROM has no console/network.
      Exit by power-cycling the board or with a host-side reset/flash tool.
+   - If a bootable TF card is inserted BootROM may boot it instead of MaskROM:
+     pull the TF card before "enter" when in doubt.

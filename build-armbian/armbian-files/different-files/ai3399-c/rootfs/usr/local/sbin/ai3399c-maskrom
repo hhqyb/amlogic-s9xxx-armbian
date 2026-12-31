@@ -1,37 +1,51 @@
 #!/bin/bash
 #===========================================================================
-# ai3399c-maskrom - enter RK3399 BootROM MaskROM (USB download) mode from Linux
+# ai3399c-maskrom - enter RK3399 BootROM MaskROM (USB download) from Linux
 #
 # Board: Signway AI3399-C (rk3399, compatible "signway,rk3399-ai3399c-lvds")
-# Tested on Armbian 27.02.0 / kernel 6.18.71-ophub, U-Boot 2020.10-armbian.
+# Tested on Armbian 27.02.0 / kernel 6.18.71-ophub.
 #
-# How it works:
-#   RK3399 keeps the next boot mode in PMUGRF_OS_REG0 (0xFF320300).
-#   Writing 0xEF08A53C (BOOT_BROM_DOWNLOAD) and resetting makes the first
-#   stage loader (TPL, inside idbloader) hand control back to the BootROM,
-#   which then enters USB download mode = MaskROM (USB 2207:330c).
+# There are two ways into BootROM USB download mode (both show up on the
+# host as USB 2207:330c "Rockusb Device"):
 #
-#   Mainline Linux/PSCI ignores "reboot loader/maskrom" strings and the
-#   mainline U-Boot on this image has no rockusb, so the register write is
-#   the only on-board command route to MaskROM.
+#   "soft"  (default, equivalent to shorting the eMMC CLK test pads):
+#           Back up and zero the eMMC IDB at LBA 64 (32 KiB).  On the next
+#           power-on the BootROM cannot find a bootable IDB, falls through
+#           all boot media and enters the COMPLETE MaskROM state.  This is
+#           the only mode in which RKDevTool "下载Boot" / rkdeveloptool db
+#           works.  Flashing an image (or "restore-idb") rewrites the IDB.
+#
+#   "reg"   (0xFF320300 = 0xEF08A53C + reset):
+#           Makes the loader hand control back to the BootROM.  It enumerates
+#           identically but is a RESTRICTED download state on this board:
+#           RKDevTool fails at "下载Boot" on the final 2-byte CRC chunk
+#           (DeviceIoControl timeout / Total(N*2048+2), Sended(N*2048)).
+#           Kept for diagnosis only.
 #
 # Usage:
-#   ai3399c-maskrom status          show boot-mode register + USB-C OTG state
-#   ai3399c-maskrom enter           write magic, reset -> MaskROM
-#   ai3399c-maskrom arm             write magic only (takes effect next reset)
-#   ai3399c-maskrom cancel          restore BOOT_NORMAL (cancel an armed magic)
+#   ai3399c-maskrom status             show IDB / backup / boot-mode reg / OTG state
+#   ai3399c-maskrom enter              FULL MaskROM: backup+zero IDB, then reset
+#   ai3399c-maskrom soft               alias of "enter"
+#   ai3399c-maskrom restore-idb [file] write the saved IDB back (before reboot)
+#   ai3399c-maskrom enter --reg        RESTRICTED MaskROM via boot-mode register
+#   ai3399c-maskrom arm                register method: write magic only
+#   ai3399c-maskrom cancel             register method: restore BOOT_NORMAL
 #
 # Options:
-#   -f, --force      skip the USB-C OTG partner check / board compatible check
-#   -n, --no-reboot  same as "arm" when used with "enter"
+#   -f, --force      skip checks (OTG partner / board compatible)
+#   -n, --no-reboot  do not reset (soft: only wipe IDB; undo with restore-idb)
+#   -r, --reg        with "enter": use the restricted register method
 #   -h, --help       this help
 #
 # Notes:
-#   - Must run as root (uses /dev/mem).
+#   - Must run as root (writes /dev/mmcblk0 and /dev/mem).
 #   - Connect the USB-C OTG port (J13) to the host BEFORE entering MaskROM.
-#     MaskROM has no console/network; use rkdeveloptool (lsusb: 2207:330c)
-#     or RKDevTool on the host. Exit by power-cycling the board (or with a
-#     host-side reset after flashing).
+#     MaskROM has no console/network; on the host use RKDevTool (or Linux
+#     rkdeveloptool, lsusb: 2207:330c).  Exit by power-cycling the board
+#     (after wiping the IDB it only boots again once an image is flashed).
+#   - "soft" keeps a backup at /boot/ai3399c-idb-backup.bin (sha256 in
+#     .sha256 next to it) and refuses to run if the IDB is already zeroed.
+#   - A bootable TF card can be preferred over MaskROM; pull it if unsure.
 #===========================================================================
 
 set -uo pipefail
@@ -40,9 +54,18 @@ REG_ADDR="0xFF320300"
 BOOT_NORMAL="0x5242C300"
 BOOT_BROM_DOWNLOAD="0xEF08A53C"
 
+EMMC_DEV="${EMMC_DEV:-/dev/mmcblk0}"
+IDB_LBA=64                 # RK BootROM reads the IDB from sector 0x40
+IDB_SECTORS=64             # 32 KiB (header + ddrbin/TPL start)
+IDB_BYTES=$((IDB_SECTORS * 512))
+BACKUP_DIR="${BACKUP_DIR:-/boot}"
+BACKUP_FILE="${BACKUP_DIR}/ai3399c-idb-backup.bin"
+
 FORCE=0
 NO_REBOOT=0
+USE_REG=0
 CMD=""
+RESTORE_FILE=""
 
 usage() {
     awk 'NR == 1 { next }
@@ -58,17 +81,26 @@ die()  { printf '[ai3399c-maskrom] 错误: %s\n' "$*" >&2; exit 1; }
 # Parse arguments
 while [ $# -gt 0 ]; do
     case "$1" in
-        status|enter|arm|cancel)
+        status|enter|soft|restore-idb|arm|cancel)
             CMD="$1" ;;
         -f|--force)
             FORCE=1 ;;
         -n|--no-reboot)
             NO_REBOOT=1 ;;
+        -r|--reg)
+            USE_REG=1 ;;
         -h|--help)
             usage 0 ;;
-        *)
+        -*)
             warn "未知参数: $1"
             usage 1 ;;
+        *)
+            if [ "${CMD}" = "restore-idb" ] && [ -z "${RESTORE_FILE}" ]; then
+                RESTORE_FILE="$1"
+            else
+                warn "未知参数: $1"
+                usage 1
+            fi ;;
     esac
     shift
 done
@@ -123,7 +155,7 @@ reg_name() {
         0x5242C309) echo "BOOT_FASTBOOT (U-Boot fastboot preboot)" ;;
         0x5242C30B) echo "BOOT_CHARGING" ;;
         0x5242C30C) echo "BOOT_UMS" ;;
-        0xEF08A53C) echo "BOOT_BROM_DOWNLOAD (下次复位进入 MaskROM)" ;;
+        0xEF08A53C) echo "BOOT_BROM_DOWNLOAD (下次复位进入受限 MaskROM；RKDevTool 下载Boot 会失败)" ;;
         *)          echo "UNKNOWN" ;;
     esac
 }
@@ -168,34 +200,124 @@ decide_otg() {
     fi
 }
 
-do_status() {
-    local reg
-    if ! reg="$(reg_io read 2>/dev/null)"; then
-        echo "寄存器读取失败（需要 root 且 /dev/mem 可读）"
-    else
-        printf '%-18s %s  %s\n' "boot-mode reg:" "${reg}" "$(reg_name "${reg}")"
-    fi
-    if board_ok; then
-        echo "board:            AI3399-C (兼容字符串匹配 signway,rk3399*)"
-    else
-        echo "board:            非 AI3399-C 或无法读取 /proc/device-tree/compatible"
-    fi
-    otg_state
-    if [ "${OTG_PARTNER}" -eq 1 ]; then
-        echo "USB-C OTG:        检测到对端  data_role=${OTG_ROLE:-unknown}"
-    else
-        echo "USB-C OTG:        未检测到对端（/sys/class/typec/port*-partner 不存在）"
-    fi
-}
-
 require_root() {
-    [ "$(id -u)" -eq 0 ] || die "请用 root 运行（需要访问 /dev/mem）"
+    [ "$(id -u)" -eq 0 ] || die "请用 root 运行（需要访问 /dev/mmcblk0 与 /dev/mem）"
 }
 
 check_board() {
     if ! board_ok && [ "${FORCE}" -ne 1 ]; then
         die "当前设备树不是 signway,rk3399*（AI3399-C）；确认要在本机执行请加 --force"
     fi
+}
+
+# Print "zero" / "present" / "unknown" for the IDB area at LBA 64.
+idb_state() {
+    local dev="${1:-${EMMC_DEV}}" nz
+    [ -b "${dev}" ] || { echo "unknown"; return 0; }
+    nz="$(dd if="${dev}" bs=512 skip="${IDB_LBA}" count="${IDB_SECTORS}" status=none 2>/dev/null | tr -d '\000' | wc -c)"
+    if [ "${nz}" -eq 0 ]; then
+        echo "zero"
+    else
+        echo "present"
+    fi
+}
+
+# Soft method: dump the current IDB sector to stdout-safe files and zero it.
+emmc_sanity() {
+    local dev="$1" name type
+    [ -b "${dev}" ] || die "找不到 eMMC 块设备 ${dev}（用 EMMC_DEV=... 可覆盖）"
+    name="$(basename "${dev}")"
+    if [ -r "/sys/class/block/${name}/device/type" ]; then
+        type="$(cat "/sys/class/block/${name}/device/type" 2>/dev/null)"
+        [ "${type}" = "MMC" ] || die "${dev} 不是 MMC 设备（type=${type:-unknown}），拒绝擦除"
+    fi
+    if [ -b /dev/mmcblk1 ] && [ "${FORCE}" -ne 1 ]; then
+        warn "检测到第二张卡 /dev/mmcblk1（TF 卡）：若卡上有可引导 IDB，BootROM 可能改为从 TF 启动而不是进 MaskROM，建议先拔出 TF 卡。"
+    fi
+}
+
+reboot_now() {
+    sync
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl reboot --force --force || true
+    fi
+    reboot -f || true
+    sleep 30
+    die "复位命令已发出但系统仍在运行，请手动断电重启"
+}
+
+do_soft() {
+    local dev="${EMMC_DEV}" tmp="${BACKUP_FILE}.tmp.$$" nz digest
+    emmc_sanity "${dev}"
+
+    case "$(idb_state "${dev}")" in
+        zero)
+            die "eMMC LBA ${IDB_LBA} 区域已经是全 0（IDB 已被清零）；如需恢复请运行: $0 restore-idb" ;;
+        unknown)
+            die "无法读取 ${dev} 的 IDB 区域" ;;
+    esac
+
+    # 1) Back up the IDB area (32 KiB) before touching it.
+    mkdir -p "${BACKUP_DIR}" || die "无法创建备份目录 ${BACKUP_DIR}"
+    if [ -s "${BACKUP_FILE}" ]; then
+        local archive="${BACKUP_FILE%.bin}.$(date +%Y%m%d-%H%M%S).bin"
+        cp -p "${BACKUP_FILE}" "${archive}" || die "无法归档旧备份 ${BACKUP_FILE}"
+        log "已有旧备份，另存为 ${archive}"
+    fi
+    dd if="${dev}" of="${tmp}" bs=512 skip="${IDB_LBA}" count="${IDB_SECTORS}" status=none \
+        || die "备份 IDB 失败（dd 读取错误）"
+    sync
+    [ "$(stat -c %s "${tmp}" 2>/dev/null)" = "${IDB_BYTES}" ] \
+        || die "备份文件大小异常：$(stat -c %s "${tmp}" 2>/dev/null)"
+    mv -f "${tmp}" "${BACKUP_FILE}" || die "保存备份失败"
+    ( cd "${BACKUP_DIR}" && sha256sum "$(basename "${BACKUP_FILE}")" > "$(basename "${BACKUP_FILE}").sha256" ) \
+        || die "写入备份校验和失败"
+    digest="$(cut -d' ' -f1 "${BACKUP_FILE}.sha256")"
+    log "IDB 备份已保存: ${BACKUP_FILE}（LBA ${IDB_LBA}..$((IDB_LBA + IDB_SECTORS - 1))，${IDB_BYTES} 字节，sha256 ${digest}）"
+
+    # 2) Zero it: BootROM then finds no bootable IDB and falls back to the
+    #    complete MaskROM state (same effect as shorting eMMC CLK to GND).
+    dd if=/dev/zero of="${dev}" bs=512 seek="${IDB_LBA}" count="${IDB_SECTORS}" conv=fsync status=none \
+        || die "擦除 IDB 失败（dd 写入错误）"
+    blockdev --flushbufs "${dev}" 2>/dev/null || true
+    sync
+
+    nz="$(dd if="${dev}" bs=512 skip="${IDB_LBA}" count="${IDB_SECTORS}" status=none | tr -d '\000' | wc -c)"
+    [ "${nz}" -eq 0 ] || die "校验失败：LBA ${IDB_LBA} 区域仍有 ${nz} 个非零字节"
+    log "已清零 eMMC IDB 区域（LBA ${IDB_LBA}..$((IDB_LBA + IDB_SECTORS - 1))）"
+
+    if [ "${NO_REBOOT}" -eq 1 ]; then
+        log "已清零 IDB 但未重启（--no-reboot）。重启前可运行: $0 restore-idb  撤销"
+        return 0
+    fi
+
+    log "即将复位：BootROM 读不到合法 IDB，将进入完整 MaskROM（主机 lsusb: 2207:330c，RKDevTool 下载Boot 可成功）"
+    log "注意：刷机工具下载 Boot 后请完成烧录（会重写 IDB）；退出也可断电重启，但 IDB 为空时无法再启动系统"
+    reboot_now
+}
+
+do_restore() {
+    local src="${RESTORE_FILE:-${BACKUP_FILE}}" dev="${EMMC_DEV}" tmp
+    [ -b "${dev}" ] || die "找不到 eMMC 块设备 ${dev}"
+    [ -s "${src}" ] || die "找不到备份文件 ${src}"
+    [ "$(stat -c %s "${src}" 2>/dev/null)" = "${IDB_BYTES}" ] \
+        || die "备份文件大小不是 ${IDB_BYTES} 字节: ${src}"
+
+    dd if="${src}" of="${dev}" bs=512 seek="${IDB_LBA}" count="${IDB_SECTORS}" conv=fsync status=none \
+        || die "写回 IDB 失败"
+    blockdev --flushbufs "${dev}" 2>/dev/null || true
+    sync
+
+    tmp="$(mktemp)" || die "mktemp 失败"
+    dd if="${dev}" of="${tmp}" bs=512 skip="${IDB_LBA}" count="${IDB_SECTORS}" status=none || { rm -f "${tmp}"; die "回读校验失败"; }
+    if cmp -s "${src}" "${tmp}"; then
+        rm -f "${tmp}"
+        log "IDB 已从 ${src} 写回 LBA ${IDB_LBA} 并校验一致"
+    else
+        rm -f "${tmp}"
+        die "写回后回读校验不一致！"
+    fi
+    sync
 }
 
 # 0xFF320300 currently holds this value (safe to arm when normal)
@@ -225,22 +347,49 @@ do_cancel() {
     sync
 }
 
-do_enter() {
+do_enter_reg() {
     decide_otg
     do_arm
     if [ "${NO_REBOOT}" -eq 1 ]; then
-        log "已 arm MaskROM 但未重启（下次任意复位生效）；取消请运行: $0 cancel"
+        log "已 arm（寄存器方式）但未重启；取消请运行: $0 cancel"
         return 0
     fi
-    log "即将复位进入 MaskROM；请在主机上查看 lsusb: 2207:330c 或 rkdeveloptool ld -> Maskrom"
-    log "退出方式：板子断电重启，或在主机端用刷机工具复位/刷写后重启"
-    sync
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl reboot --force --force || true
+    warn "寄存器方式进入的是受限 MaskROM：设备能枚举，但 RKDevTool 通常在“下载Boot”的最后一个 2 字节校验块超时失败。要刷机请改用默认的 soft 方式 ($0 enter)"
+    reboot_now
+}
+
+do_status() {
+    local reg
+    if ! reg="$(reg_io read 2>/dev/null)"; then
+        echo "boot-mode reg:    读取失败（需要 root 且 /dev/mem 可读）"
+    else
+        printf '%-18s %s  %s\n' "boot-mode reg:" "${reg}" "$(reg_name "${reg}")"
     fi
-    reboot -f || true
-    sleep 30
-    die "复位命令已发出但系统仍在运行，请手动断电重启"
+    if [ -b "${EMMC_DEV}" ]; then
+        case "$(idb_state "${EMMC_DEV}")" in
+            zero)    echo "eMMC IDB (${EMMC_DEV} LBA ${IDB_LBA}): 全 0（下次上电 BootROM 会回落到完整 MaskROM）" ;;
+            present) echo "eMMC IDB (${EMMC_DEV} LBA ${IDB_LBA}): 存在（正常可从 eMMC 引导）" ;;
+            *)       echo "eMMC IDB (${EMMC_DEV}): 读取失败" ;;
+        esac
+    else
+        echo "eMMC:              ${EMMC_DEV} 不存在"
+    fi
+    if [ -s "${BACKUP_FILE}" ]; then
+        echo "IDB 备份:          ${BACKUP_FILE} ($(stat -c %s "${BACKUP_FILE}") 字节)"
+    else
+        echo "IDB 备份:          无"
+    fi
+    if board_ok; then
+        echo "board:            AI3399-C (兼容字符串匹配 signway,rk3399*)"
+    else
+        echo "board:            非 AI3399-C 或无法读取 /proc/device-tree/compatible"
+    fi
+    otg_state
+    if [ "${OTG_PARTNER}" -eq 1 ]; then
+        echo "USB-C OTG:        检测到对端  data_role=${OTG_ROLE:-unknown}"
+    else
+        echo "USB-C OTG:        未检测到对端（/sys/class/typec/port*-partner 不存在）"
+    fi
 }
 
 case "${CMD}" in
@@ -250,13 +399,27 @@ case "${CMD}" in
         require_root
         check_board
         do_arm
-        log "已 arm MaskROM（下次任意复位生效）；取消请运行: $0 cancel" ;;
+        log "已 arm（寄存器方式，受限 MaskROM）；取消请运行: $0 cancel" ;;
     cancel)
         require_root
         check_board
         do_cancel ;;
+    restore-idb)
+        require_root
+        check_board
+        do_restore ;;
+    soft)
+        require_root
+        check_board
+        if [ "${NO_REBOOT}" -ne 1 ]; then decide_otg; fi
+        do_soft ;;
     enter)
         require_root
         check_board
-        do_enter ;;
+        if [ "${USE_REG}" -eq 1 ]; then
+            do_enter_reg
+        else
+            if [ "${NO_REBOOT}" -ne 1 ]; then decide_otg; fi
+            do_soft
+        fi ;;
 esac
