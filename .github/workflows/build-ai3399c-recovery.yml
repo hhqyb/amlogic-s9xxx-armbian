@@ -52,7 +52,7 @@ jobs:
               cfg = pat.sub(line, cfg) if pat.search(cfg) else cfg + line + "\n"
           open(".config", "w").write(cfg)
           PYCFG
-          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- >/tmp/bb-build.log 2>&1 || { tail -60 /tmp/bb-build.log; exit 1; }
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- >/tmp/bb-build.log 2>&1 || { echo '--- errors ---'; grep -n -i -B2 -A6 -E 'error:|undefined reference|No such file|fatal' /tmp/bb-build.log | head -80; echo '--- tail ---'; tail -15 /tmp/bb-build.log; exit 1; }
           R=/tmp/recroot
           rm -rf "$R" && mkdir -p "$R"
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CONFIG_PREFIX="$R" install >/dev/null
