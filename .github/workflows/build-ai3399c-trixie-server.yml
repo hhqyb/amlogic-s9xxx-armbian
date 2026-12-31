@@ -153,7 +153,7 @@ jobs:
           grep '^fdtfile=' /builder/verify-boot/armbianEnv.txt
 
           echo "== rootfs =="
-          for f in usr/local/sbin/ai3399c-mcu-feed usr/local/sbin/ai3399c-rtc-sync usr/local/sbin/ai3399c-patch-dtb; do
+          for f in usr/local/sbin/ai3399c-mcu-feed usr/local/sbin/ai3399c-rtc-sync usr/local/sbin/ai3399c-patch-dtb usr/local/sbin/ai3399c-maskrom; do
             test -x "/builder/verify-root/${f}" || { echo "missing executable: ${f}"; exit 1; }
             echo "ok executable: ${f}"
           done
@@ -226,6 +226,8 @@ jobs:
           - 烧录：解压后写入 eMMC / TF（`armbian-install`）或直接用 Etcher / dd 写卡
           - 校验：`sha256sum -c @IMG@.sha256`
           - 板上修复说明与回退方法：`/root/AI3399C-FIX-NOTES.txt`
+          - 附加工具：`ai3399c-maskrom`（`status` / `enter` / `arm` / `cancel`）可从 Linux 命令行写入
+            `0xFF320300=0xEF08A53C` 并复位进入 BootROM MaskROM（需接 USB-C OTG）
 
           > 注意：执行 `armbian-update` 更新内核后 `/boot/dtb` 会被替换，
           > 需在重启前重新执行
@@ -241,6 +243,12 @@ jobs:
 
           if gh release view "${tag}" >/dev/null 2>&1; then
             echo "Release ${tag} exists, updating assets"
+            # Remove stale dated images from earlier builds of this board so the release only carries the latest one.
+            while IFS= read -r old; do
+              [[ -n "${old}" ]] || continue
+              echo "Removing old asset: ${old}"
+              gh release delete-asset "${tag}" "${old}" --yes || true
+            done < <(gh release view "${tag}" --json assets --jq '.assets[].name' | grep -E '_rockchip_ai3399-c_.*\.img\.gz(\.sha256)?$' || true)
             gh release upload "${tag}" "${img_gz}" "${sha}" --clobber
             gh release edit "${tag}" --title "AI3399-C Armbian ${kernel_series} (patched, ${fstype})" --notes-file "${notes}" --latest
           else
