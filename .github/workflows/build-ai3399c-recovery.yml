@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -y update
-          sudo apt-get -y install --no-install-recommends gcc-aarch64-linux-gnu cpio u-boot-tools qemu-user-static
+          sudo apt-get -y install --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio u-boot-tools qemu-user-static
 
       - name: Build busybox and recovery initramfs
         run: |
@@ -42,7 +42,7 @@ jobs:
               "CONFIG_TEE CONFIG_MKFIFO CONFIG_HEAD CONFIG_FEATURE_FANCY_HEAD CONFIG_OD CONFIG_SLEEP CONFIG_MOUNT "
               "CONFIG_UMOUNT CONFIG_MKDIR CONFIG_RMDIR CONFIG_RM CONFIG_MV CONFIG_CP CONFIG_LN CONFIG_LS CONFIG_CHMOD "
               "CONFIG_CAT CONFIG_ECHO CONFIG_HOSTNAME CONFIG_SYNC CONFIG_CUT CONFIG_TR CONFIG_WC CONFIG_GREP "
-              "CONFIG_KILL CONFIG_UNAME CONFIG_DATE CONFIG_INSTALL_APPLET_SYMLINKS CONFIG_FEATURE_HTTPD_TIMEOUT "
+              "CONFIG_KILL CONFIG_UNAME CONFIG_DATE CONFIG_INSTALL_APPLET_SYMLINKS "
               "CONFIG_FEATURE_HTTPD_RANGES CONFIG_FEATURE_HTTPD_SET_REMOTE_PORT_TO_ENV"
           ).split()
           cfg = open(".config").read()
