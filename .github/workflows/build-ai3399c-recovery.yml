@@ -50,6 +50,9 @@ jobs:
               line = k + "=y"
               pat = re.compile(r"^(# )?" + re.escape(k) + r"[= ].*$", re.M)
               cfg = pat.sub(line, cfg) if pat.search(cfg) else cfg + line + "\n"
+          for k in ("CONFIG_TC",):
+              pat = re.compile(r"^" + re.escape(k) + r"=.*$", re.M)
+              cfg = pat.sub("# " + k + " is not set", cfg) if pat.search(cfg) else cfg + "\n# " + k + " is not set\n"
           open(".config", "w").write(cfg)
           PYCFG
           make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- >/tmp/bb-build.log 2>&1 || { echo '--- errors ---'; grep -n -i -B2 -A6 -E 'error:|undefined reference|No such file|fatal' /tmp/bb-build.log | head -80; echo '--- tail ---'; tail -15 /tmp/bb-build.log; exit 1; }
