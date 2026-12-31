@@ -70,8 +70,9 @@
     <pre id="out"></pre>
     <p class="hint">刷写过程中请勿断电、不要关闭页面。完成后点击“重启进入系统”。<br>
     如果页面显示的结果里 <code>ok</code> 为 false 或 <code>sha_match</code> 为 false，请重新上传。<br>
-    <b>TF 恢复卡模式</b>（启动来源显示“TF 恢复卡”）：刷写目标仍是板载 eMMC；插着该卡时开机总会进入本恢复台，
-    想启动 eMMC 上的系统请先拔出 TF 卡再上电，或按页面提示拔出后重启。</p>
+    <b>TF 恢复卡模式</b>（启动来源显示“TF 恢复卡”）：刷写目标仍是板载 eMMC；插着该卡上电总会进入本恢复台。
+    点“重启进入系统”会在卡上写入 <code>SKIP</code> 跳过标记并直接启动 eMMC 系统（eMMC 系统开机后会自动删除它，
+    下次插卡上电仍会进入本恢复台）；也可以直接拔出 TF 卡再上电/重启。</p>
   </div>
 </div>
 
@@ -175,7 +176,7 @@ async function doReboot(mode) {
 }
 $('rebootSys').onclick = function () {
   if (lastStatus && lastStatus.bootsrc === 'tf') {
-    if (confirm('当前从 TF 恢复卡启动：\n· 拔出 TF 卡后重启，才会从 eMMC 启动系统；\n· 不拔卡重启会再次进入本恢复台。\n\n确定现在重启？（请先拔卡或重启后拔卡重新上电）')) doReboot('system');
+    if (confirm('当前从 TF 恢复卡启动：\n· 将在卡上写入 SKIP 跳过标记并重启，直接启动 eMMC 系统；\n· eMMC 系统开机后会自动删除 SKIP，下次插卡上电仍会进入本恢复台；\n· 也可以拔掉 TF 卡后再重启。\n\n确定重启进入 eMMC 系统？')) doReboot('system');
   } else {
     if (confirm('重启并进入 eMMC 上的系统？\n（会先清除 recovery 标记）')) doReboot('system');
   }

@@ -133,7 +133,9 @@ U-Boot 损坏时仍需用 `ai3399c-maskrom`（或短接点）进 MaskROM 兜底�
 - 卡布局：`[0,16 MiB)` 为从成品镜像复制的引导区（idbloader/trust/U-Boot 原始偏移，eMMC 引导损坏时
   BootROM 可直接从卡启动）；MBR 分区表；分区 1 为 FAT32（卷标 `AI3399CREC`，16 MiB 起），
   根目录 `boot.scr`、`Image`、`initrd.gz`、`board.dtb`（8.3 文件名、Windows 可直接查看）。
-- 恢复台通过 `ai3399c.bootsrc=tf` 内核参数识别 TF 模式；页面有提示：插着卡重启仍会回到恢复台，
-  要去系统请先拔卡再上电。`/cgi-bin/reboot?mode=system` 在 TF 模式下同样只清 eMMC 上的 `recovery.flag` 并重启。
+- 恢复台通过 `ai3399c.bootsrc=tf` 内核参数识别 TF 模式。点“重启进入系统”时，`/cgi-bin/reboot?mode=system`
+  会在 TF 卡上写 `SKIP` 跳过标记：TF 的 `boot.scr` 检测到 `/SKIP` 就 `run bootcmd_mmc0` 启动 eMMC 系统
+  （eMMC 启动失败则回落到卡上的恢复台）。eMMC 系统里的 `ai3399c-tfcard-unsetskip.service` 开机后挂载
+  `/dev/mmcblk1p1` 删除 `SKIP`，所以下次插卡上电仍进入恢复台；也可以直接拔卡上电启动 eMMC。
 - 限制：eMMC 里的 U-Boot/引导被刷坏时，是否能用卡启动取决于 BootROM 是否优先选择 SD（RK3399 卡上引导区
   已备好，理论可行）；无论如何短接点/`ai3399c-maskrom` 的 MaskROM 兜底仍然有效。

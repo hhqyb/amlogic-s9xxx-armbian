@@ -11,8 +11,23 @@ for kv in $(printf '%s' "${QUERY_STRING:-}" | tr '&' ' '); do
     case "$kv" in mode=*) MODE="${kv#mode=}" ;; esac
 done
 
+BOOTSRC=$(cat /tmp/bootsrc 2>/dev/null)
+[ -n "$BOOTSRC" ] || BOOTSRC="emmc"
 REMOVED=false
+SKIP=false
 if [ "$MODE" = "system" ]; then
+    # TF recovery card: write /SKIP on the card so the TF boot script skips the
+    # recovery console on the next boot and starts the eMMC system instead.
+    # The eMMC system removes /SKIP on boot (ai3399c-tfcard-unsetskip.service).
+    if [ "$BOOTSRC" = "tf" ]; then
+        mkdir -p /mnt/card
+        if mount -t vfat -o rw /dev/mmcblk1p1 /mnt/card 2>/dev/null; then
+            : > /mnt/card/SKIP
+            sync
+            umount /mnt/card 2>/dev/null
+            SKIP=true
+        fi
+    fi
     mkdir -p /mnt/boot
     if mount -t ext4 -o rw /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
         if [ -e /mnt/boot/recovery.flag ]; then
@@ -24,9 +39,7 @@ if [ "$MODE" = "system" ]; then
     fi
 fi
 
-BOOTSRC=$(cat /tmp/bootsrc 2>/dev/null)
-[ -n "$BOOTSRC" ] || BOOTSRC="emmc"
-echo "{\"ok\":true,\"reboot\":true,\"mode\":\"${MODE}\",\"flag_removed\":${REMOVED},\"bootsrc\":\"${BOOTSRC}\"}"
+echo "{\"ok\":true,\"reboot\":true,\"mode\":\"${MODE}\",\"flag_removed\":${REMOVED},\"bootsrc\":\"${BOOTSRC}\",\"card_skip\":${SKIP}}"
 sync
 ( sleep 1; reboot -f ) >/dev/null 2>&1 &
 exit 0

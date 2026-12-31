@@ -244,12 +244,14 @@ jobs:
           for f in etc/systemd/system/ai3399c-mcu-feed.service \
                    etc/systemd/system/ai3399c-rtc-sync.service \
                    etc/systemd/system/ai3399c-rtc-sync.timer \
+                   etc/systemd/system/ai3399c-tfcard-unsetskip.service \
                    etc/systemd/system/fake-hwclock-load.service.d/20-ai3399c-clock.conf \
                    root/AI3399C-FIX-NOTES.txt; do
             test -f "/builder/verify-root/${f}" || { echo "missing file: ${f}"; exit 1; }
             echo "ok file: ${f}"
           done
           for l in etc/systemd/system/multi-user.target.wants/ai3399c-mcu-feed.service \
+                   etc/systemd/system/multi-user.target.wants/ai3399c-tfcard-unsetskip.service \
                    etc/systemd/system/timers.target.wants/ai3399c-rtc-sync.timer; do
             test -L "/builder/verify-root/${l}" || { echo "missing enable symlink: ${l}"; exit 1; }
             echo "ok enabled: ${l} -> $(readlink "/builder/verify-root/${l}")"
@@ -294,6 +296,7 @@ jobs:
 
           python3 "$SRC/rootfs/usr/local/sbin/ai3399c-patch-dtb" --check "${stage}/board.dtb"
           grep -q 'ai3399c.bootsrc=tf' "${stage}/boot.scr" || { echo "tf boot.scr missing bootsrc marker"; exit 1; }
+          grep -q '/SKIP' "${stage}/boot.scr" || { echo "tf boot.scr missing /SKIP bypass"; exit 1; }
 
           echo "== TF card image layout =="
           echo "144 MiB card image: [0,16MiB) bootloader area copied verbatim from the built"
@@ -402,7 +405,9 @@ jobs:
             刷写目标仍是板载 eMMC）；**拔出卡**上电从 eMMC 正常启动。卡为 MBR + FAT32 单分区
             （`/boot.scr`、`/Image`、`/initrd.gz`、`/board.dtb`），并带有从成品镜像复制的引导区
             （idbloader/trust/U-Boot），eMMC 引导损坏时可由 BootROM 直接从卡启动。
-            注意：插着该卡时每次上电都会进恢复台；恢复台页面会显示启动来源为“TF 恢复卡”。
+            注意：插着该卡时上电会进恢复台（页面显示启动来源为“TF 恢复卡”）；在恢复台点“重启进入系统”会在卡上
+            写 `SKIP` 跳过标记并直接启动 eMMC（eMMC 系统开机后由 `ai3399c-tfcard-unsetskip.service` 自动删除，
+            下次插卡上电仍进恢复台）；也可以直接拔卡启动 eMMC。
           - 附加工具：`ai3399c-maskrom`（`status` / `enter` / `restore-idb` / `enter --reg` / `arm` / `cancel`）
             可从 Linux 命令行进入 BootROM MaskROM（需接 USB-C OTG）。默认 `enter` 会先备份
             `/boot/ai3399c-idb-backup.bin` 再清零 eMMC IDB(LBA 64)，复位后进入**完整** MaskROM

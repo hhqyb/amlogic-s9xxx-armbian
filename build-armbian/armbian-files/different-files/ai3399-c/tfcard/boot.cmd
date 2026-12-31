@@ -9,6 +9,15 @@ setenv bootargs "console=tty1 console=ttyS2,1500000 consoleblank=0 loglevel=4 ai
 setenv aic_dev "${devtype} ${devnum}:${distro_bootpart}"
 echo "AI3399C TF recovery: booting from ${aic_dev}"
 
+# One-shot bypass: when /SKIP exists on the card (written by the recovery web
+# UI's "reboot into system"), boot the eMMC system instead.  If the eMMC boot
+# fails and returns, fall through and boot the recovery console from this card.
+if test -e ${aic_dev} /SKIP; then
+	echo "AI3399C TF recovery: /SKIP found -> booting the eMMC system"
+	run bootcmd_mmc0
+	echo "AI3399C TF recovery: eMMC boot failed, falling back to recovery"
+fi
+
 if load ${aic_dev} ${kernel_addr_r} /Image; then
 	if load ${aic_dev} ${ramdisk_addr_r} /initrd.gz; then
 		setenv rd_size ${filesize}

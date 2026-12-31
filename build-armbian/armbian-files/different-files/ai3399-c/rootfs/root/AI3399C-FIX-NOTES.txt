@@ -107,8 +107,12 @@ at image build time and need no manual setup on the board:
    - Insert card + power on  -> recovery web console (flashing target is still
      /dev/mmcblk0 = eMMC; page shows boot source "TF card").
      Remove card + power on  -> normal boot from eMMC.
-   - While the card is inserted the board always enters recovery; to reboot
-     into the eMMC system, remove the card first.  The web UI warns about this
-     in TF mode.
+   - Reboot into the eMMC system: in the web UI click "reboot to system" (or
+     GET /cgi-bin/reboot?mode=system).  In TF mode this writes a /SKIP file on
+     the card; the TF boot.cmd sees /SKIP and runs "bootcmd_mmc0" to boot the
+     eMMC system (if that fails it falls back to this recovery console).  On
+     the eMMC system, ai3399c-tfcard-unsetskip.service removes /SKIP at boot,
+     so the next power-on with the card inserted enters recovery again.  You
+     can also simply pull the TF card and power-cycle to boot eMMC.
    - If eMMC's U-Boot is still intact, it scans the card first; if eMMC boot
      is damaged, the card also carries its own bootloader copy for BootROM.
