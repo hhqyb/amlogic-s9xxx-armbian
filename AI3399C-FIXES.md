@@ -90,3 +90,34 @@ ai3399c-maskrom arm | cancel # 寄存器方式：只写魔术字 / 恢复 BOOT_N
   `err=121/79/31`），只能看设备、不能刷写——已实测并对照历史日志确认。
 - 前提：先把 USB-C OTG（J13）接到主机；MaskROM 无串口无网络，退出靠断电重启或主机端
   刷写/复位。插着可启动的 TF 卡时 BootROM 可能优先从 TF 启动，不确定就先拔掉 TF 卡。
+
+## 附：内置 Recovery 控制台（网页刷机）
+
+镜像内置一个小型 initramfs 恢复台，独立于主系统运行：
+
+```
+build-armbian/armbian-files/different-files/ai3399-c/
+├── bootfs/boot.cmd                      # 检测 /boot/recovery.flag → 启动 recovery initrd
+├── recovery/init                        # PID 1：喂 MCU 看门狗、配网、启动 httpd
+├── recovery/udhcpc.script               # DHCP 钩子（ifconfig ip netmask）
+├── recovery/www/                        # 网页 + CGI（flash/status/reboot）
+└── rootfs/usr/local/sbin/ai3399c-recovery
+```
+
+使用：
+
+```bash
+ai3399c-recovery status   # 查看 initrd / boot.cmd / flag 状态
+ai3399c-recovery reboot   # 写入 recovery.flag 并立即重启进入恢复台
+ai3399c-recovery off      # 移除 flag（下次正常进系统）
+```
+
+进入 recovery 后浏览器打开 `http://<板子IP>/`（DHCP，失败时静态 192.168.100.251/24）：
+上传整盘 `.img` 或 `.img.gz`（可填 SHA256 流式校验），CGI 直接写入 `/dev/mmcblk0`；
+页面按钮可“重启回系统（清 flag）”或“重启回恢复台”。recovery 自身持续喂 MCU 看门狗，
+刷 3.7 GB 整盘镜像也不受 300 秒限制；实测上传完整版 892 MB `.img.gz`（sha256 一致，
+写入 3,699,376,128 字节），uptime 跨过 588 秒且刷完可正常启动。
+
+安全兜底：recovery 无法获得 IPv4 时会自动清除 `recovery.flag` 并重启回正常系统。
+注意：recovery 文件放在 eMMC 的 `/boot` 分区，用 RKDevTool 整盘刷写其它镜像会覆盖它们；
+U-Boot 损坏时仍需用 `ai3399c-maskrom`（或短接点）进 MaskROM 兜底。

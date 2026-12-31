@@ -70,3 +70,27 @@ at image build time and need no manual setup on the board:
      Exit by power-cycling the board or with a host-side reset/flash tool.
    - If a bootable TF card is inserted BootROM may boot it instead of MaskROM:
      pull the TF card before "enter" when in doubt.
+
+6) Built-in recovery console (web flashing, no 300 s watchdog limit)
+   - Files: /boot/recovery/initrd.cpio.gz (static busybox initramfs) + a
+     recovery branch in /boot/boot.cmd (boot.scr): if /boot/recovery.flag
+     exists, U-Boot loads Image + dtb + initrd.cpio.gz and boots it instead of
+     the normal system.  In the initramfs, init feeds the MCU watchdog
+     (I2C0 0x70 <- 0x20 0x01 every 10 s), brings up eth0 (DHCP, fallback
+     192.168.100.251/24) and serves a web console on port 80.
+   - Commands:
+       ai3399c-recovery status   # show initrd / boot.cmd / flag state
+       ai3399c-recovery reboot   # create recovery.flag and reboot into it now
+       ai3399c-recovery on       # create flag only (next reboot enters it)
+       ai3399c-recovery off      # remove flag
+   - Web: http://<board-ip>/  -> upload a full .img or .img.gz, optional
+     SHA256 is verified while streaming; the CGI writes straight to
+     /dev/mmcblk0 (gzip is decompressed on the fly).  Buttons reboot back to
+     the system (clears recovery.flag) or back into recovery.
+     GET /cgi-bin/status returns JSON (state, uptime, eth0, emmc size...).
+   - Verified: 3.7 GB full image uploaded over HTTP (892 MB .img.gz,
+     sha256 match) and written to eMMC while the board stayed up past 600 s
+     (initrd uptime 417 s -> 588 s during the upload); the flashed image
+     boots normally.  Entering recovery from Linux: ai3399c-recovery reboot.
+   - Safety: if no IPv4 can be configured, init removes recovery.flag and
+     reboots back to the normal system.

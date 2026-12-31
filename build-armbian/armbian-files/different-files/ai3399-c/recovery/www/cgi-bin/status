@@ -6,6 +6,7 @@ echo
 
 STATE=$(cat /tmp/flash.state 2>/dev/null)
 [ -n "$STATE" ] || STATE='{"state":"unknown"}'
+case "$STATE" in \{*) ;; *) STATE="{\"state\":\"$STATE\"}" ;; esac
 UP=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
 [ -n "$UP" ] || UP=0
 MEM=$(grep MemTotal /proc/meminfo 2>/dev/null | grep -oE '[0-9]+')
@@ -19,5 +20,5 @@ IP4=$(ip -4 addr show dev eth0 2>/dev/null | grep -oE 'inet [0-9.]+' | cut -d' '
 MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null | tr -d '"')
 NETMODE=$(cat /tmp/net.mode 2>/dev/null)
 
-printf '{"state":%s,"uptime":%s,"mem_mb":%s,"emmc_bytes":%s,"eth0":"%s","net":"%s","model":"%s","kboot":true}\n' \
+printf '{"ok":true,"flash":%s,"uptime":%s,"mem_mb":%s,"emmc_bytes":%s,"eth0":"%s","net":"%s","model":"%s","kboot":true}\n' \
     "$STATE" "$UP" "$MEM_MB" "$EMMC" "$IP4" "$NETMODE" "$MODEL"

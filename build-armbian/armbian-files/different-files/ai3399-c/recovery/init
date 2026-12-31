@@ -7,11 +7,15 @@
 
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
+# The cpio root only contains busybox + /www; create the mount points first,
+# otherwise the mounts fail silently and /dev (i2cset!), /proc (uptime, cmdline)
+# and /sys (device-tree, mmcblk0) are all missing.
+mkdir -p /proc /sys /dev /dev/pts /tmp /mnt /www
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
-mkdir -p /dev/pts /tmp /mnt /www
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
 mount -t tmpfs tmpfs /tmp 2>/dev/null
+mkdir -p /dev/pts 2>/dev/null
 hostname ai3399c-recovery 2>/dev/null
 ip link set lo up 2>/dev/null
 
