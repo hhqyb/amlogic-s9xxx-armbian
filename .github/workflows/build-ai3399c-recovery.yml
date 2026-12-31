@@ -1,0 +1,85 @@
+#==========================================================================
+# Fast dev build of the AI3399-C built-in recovery console pieces only:
+#   busybox (static arm64) + /init + /www + cpio.gz  -> initrd.cpio.gz
+#   boot.cmd -> boot.scr (mkimage)
+# Artifacts are uploaded so the files can be dropped onto a running board's
+# /boot for testing without rebuilding the whole Armbian image.
+#==========================================================================
+
+name: Build AI3399-C recovery initramfs (dev)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get -y update
+          sudo apt-get -y install --no-install-recommends gcc-aarch64-linux-gnu cpio u-boot-tools qemu-user-static
+
+      - name: Build busybox and recovery initramfs
+        run: |
+          set -euo pipefail
+          bb_tag=1_36_1
+          curl -fL --retry 3 -o /tmp/busybox.tar.gz "https://github.com/mirror/busybox/archive/refs/tags/${bb_tag}.tar.gz"
+          rm -rf /tmp/bb && mkdir -p /tmp/bb && tar -xzf /tmp/busybox.tar.gz -C /tmp/bb --strip-components=1
+          cd /tmp/bb
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig >/dev/null
+          python3 - <<'PYCFG'
+          import re
+          keys = (
+              "CONFIG_STATIC CONFIG_ASH CONFIG_SH_IS_ASH CONFIG_HTTPD CONFIG_FEATURE_HTTPD_CGI "
+              "CONFIG_UDHCPC CONFIG_IP CONFIG_FEATURE_IP_ADDRESS CONFIG_FEATURE_IP_LINK CONFIG_FEATURE_IP_ROUTE "
+              "CONFIG_IFCONFIG CONFIG_I2CSET CONFIG_REBOOT CONFIG_DD CONFIG_GZIP CONFIG_GUNZIP CONFIG_SHA256SUM "
+              "CONFIG_TEE CONFIG_MKFIFO CONFIG_HEAD CONFIG_FEATURE_FANCY_HEAD CONFIG_OD CONFIG_SLEEP CONFIG_MOUNT "
+              "CONFIG_UMOUNT CONFIG_MKDIR CONFIG_RMDIR CONFIG_RM CONFIG_MV CONFIG_CP CONFIG_LN CONFIG_LS CONFIG_CHMOD "
+              "CONFIG_CAT CONFIG_ECHO CONFIG_HOSTNAME CONFIG_SYNC CONFIG_CUT CONFIG_TR CONFIG_WC CONFIG_GREP "
+              "CONFIG_KILL CONFIG_UNAME CONFIG_DATE CONFIG_INSTALL_APPLET_SYMLINKS CONFIG_FEATURE_HTTPD_TIMEOUT "
+              "CONFIG_FEATURE_HTTPD_RANGES CONFIG_FEATURE_HTTPD_SET_REMOTE_PORT_TO_ENV"
+          ).split()
+          cfg = open(".config").read()
+          for k in keys:
+              line = k + "=y"
+              pat = re.compile(r"^(# )?" + re.escape(k) + r"[= ].*$", re.M)
+              cfg = pat.sub(line, cfg) if pat.search(cfg) else cfg + line + "\n"
+          open(".config", "w").write(cfg)
+          PYCFG
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- >/tmp/bb-build.log 2>&1 || { tail -60 /tmp/bb-build.log; exit 1; }
+          R=/tmp/recroot
+          rm -rf "$R" && mkdir -p "$R"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CONFIG_PREFIX="$R" install >/dev/null
+          SRC="build-armbian/armbian-files/different-files/ai3399-c"
+          install -m 0755 "$SRC/recovery/init" "$R/init"
+          install -m 0755 "$SRC/recovery/udhcpc.script" "$R/bin/udhcpc.script"
+          mkdir -p "$R/www/cgi-bin"
+          install -m 0644 "$SRC/recovery/www/index.html" "$R/www/index.html"
+          for f in flash status reboot; do install -m 0755 "$SRC/recovery/www/cgi-bin/$f" "$R/www/cgi-bin/$f"; done
+          echo "== busybox applet check =="
+          apps=$(qemu-aarch64-static "$R/bin/busybox" --list)
+          for a in sh ash httpd dd gzip gunzip sha256sum tee mkfifo head od sleep mount umount mkdir rmdir rm mv cp ln ls chmod cat hostname sync cut tr wc grep kill uname date i2cset udhcpc ip ifconfig reboot; do
+            echo "$apps" | grep -qx "$a" || { echo "missing applet: $a"; exit 1; }
+          done
+          echo "busybox applets ok"
+          mkdir -p "$SRC/bootfs/recovery"
+          ( cd "$R" && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -9 ) > "$SRC/bootfs/recovery/initrd.cpio.gz"
+          ls -l "$SRC/bootfs/recovery/initrd.cpio.gz"
+          mkimage -C none -A arm -T script -d "$SRC/bootfs/boot.cmd" "$SRC/bootfs/boot.scr"
+          ls -l "$SRC/bootfs/boot.cmd" "$SRC/bootfs/boot.scr"
+
+      - name: Upload recovery artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai3399c-recovery-files
+          path: |
+            build-armbian/armbian-files/different-files/ai3399-c/bootfs/recovery/initrd.cpio.gz
+            build-armbian/armbian-files/different-files/ai3399-c/bootfs/boot.cmd
+            build-armbian/armbian-files/different-files/ai3399-c/bootfs/boot.scr
+          if-no-files-found: error

@@ -1,0 +1,30 @@
+#!/bin/sh
+# POST/GET /cgi-bin/reboot?mode=system|recovery
+# mode=system  : remove /boot/recovery.flag on the eMMC boot partition, then reboot
+# mode=recovery: just reboot (flag stays -> back to this recovery console)
+echo "Content-Type: application/json"
+echo "Cache-Control: no-store"
+echo
+
+MODE=""
+for kv in $(printf '%s' "${QUERY_STRING:-}" | tr '&' ' '); do
+    case "$kv" in mode=*) MODE="${kv#mode=}" ;; esac
+done
+
+REMOVED=false
+if [ "$MODE" = "system" ]; then
+    mkdir -p /mnt/boot
+    if mount -t ext4 -o rw /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
+        if [ -e /mnt/boot/recovery.flag ]; then
+            rm -f /mnt/boot/recovery.flag
+            REMOVED=true
+        fi
+        sync
+        umount /mnt/boot 2>/dev/null
+    fi
+fi
+
+echo "{\"ok\":true,\"reboot\":true,\"mode\":\"${MODE}\",\"flag_removed\":${REMOVED}}"
+sync
+( sleep 1; reboot -f ) >/dev/null 2>&1 &
+exit 0

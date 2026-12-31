@@ -1,0 +1,95 @@
+#!/bin/sh
+# POST /cgi-bin/flash?name=<file>[&sha=<sha256>]
+# Request body = raw disk image (.img) or gzip-compressed disk image (.img.gz)
+# Streams the body straight to /dev/mmcblk0 (no temp file, 3.8 GB RAM only).
+
+echo "Content-Type: application/json"
+echo "Cache-Control: no-store"
+echo
+
+LOCK=/tmp/flash.lock
+STATE=/tmp/flash.state
+LOG=/tmp/flash.log
+
+cleanup_lock() { rmdir "$LOCK" 2>/dev/null; }
+
+fail() {
+    msg=$(printf '%s' "$1" | tr -d '"\\' | tr '\n' ' ')
+    printf '{"ok":false,"error":"%s"}\n' "$msg"
+    echo "{\"state\":\"error\",\"error\":\"$msg\"}" > "$STATE"
+    echo "$(date '+%T') FAIL: $msg" >> "$LOG"
+    cleanup_lock
+    exit 0
+}
+
+[ "${REQUEST_METHOD:-}" = "POST" ] || fail "POST only"
+LEN="${CONTENT_LENGTH:-}"
+case "$LEN" in ''|*[!0-9]*) fail "bad Content-Length" ;; esac
+[ "$LEN" -ge 512 ] || fail "file too small"
+mkdir "$LOCK" 2>/dev/null || fail "another flash is already running"
+
+EXPECT=""
+NAME="flash.img"
+for kv in $(printf '%s' "${QUERY_STRING:-}" | tr '&' ' '); do
+    case "$kv" in
+        sha=*)  EXPECT=$(printf '%s' "${kv#sha=}" | tr 'A-F' 'a-f') ;;
+        name=*) NAME="${kv#name=}" ;;
+    esac
+done
+NAME=$(printf '%s' "$NAME" | tr -d '"\\' | cut -c1-80)
+
+echo "{\"state\":\"receiving\",\"file\":\"$NAME\",\"size\":$LEN}" > "$STATE"
+echo "$(date '+%T') start upload name=$NAME size=$LEN expect_sha=${EXPECT:-none}" >> "$LOG"
+
+# --- peek first 2 bytes to detect gzip, they are also part of the sha256 stream ---
+dd bs=1 count=2 of=/tmp/up.magic 2>/dev/null
+MAGIC=$(od -An -tx1 /tmp/up.magic | tr -d ' \n')
+REM=$((LEN - 2))
+
+rm -f /tmp/up.fifo /tmp/up.sha /tmp/gunzip.err
+mkfifo /tmp/up.fifo
+( sha256sum < /tmp/up.fifo > /tmp/up.sha 2>/dev/null ) &
+SHAPID=$!
+sync
+
+if [ "$MAGIC" = "1f8b" ]; then
+    GZ=true
+    echo "{\"state\":\"writing\",\"file\":\"$NAME\",\"size\":$LEN,\"gzip\":true}" > "$STATE"
+    { cat /tmp/up.magic; head -c "$REM"; } | tee /tmp/up.fifo | gunzip -c 2>/tmp/gunzip.err | dd of=/dev/mmcblk0 bs=4M conv=fsync 2>/tmp/dd.err
+else
+    GZ=false
+    echo "{\"state\":\"writing\",\"file\":\"$NAME\",\"size\":$LEN,\"gzip\":false}" > "$STATE"
+    { cat /tmp/up.magic; head -c "$REM"; } | tee /tmp/up.fifo | dd of=/dev/mmcblk0 bs=4M conv=fsync 2>/tmp/dd.err
+fi
+wait "$SHAPID" 2>/dev/null
+sync
+
+GOTSHA=$(cut -d' ' -f1 /tmp/up.sha 2>/dev/null | tr -d '\n')
+BYTES=$(tr -d '\r' < /tmp/dd.err 2>/dev/null | grep -oE '[0-9]+ bytes' | tail -n 1 | cut -d' ' -f1)
+[ -n "$BYTES" ] || BYTES=0
+
+OK=true
+WARN=""
+if tr -d '\r' < /tmp/dd.err 2>/dev/null | grep -qiE 'error|no space|i/o|fail'; then
+    OK=false
+    WARN="dd: $(tr -d '\r"' < /tmp/dd.err 2>/dev/null | tr '\n' ' ' | cut -c1-140)"
+fi
+if [ -f /tmp/gunzip.err ] && [ -s /tmp/gunzip.err ]; then
+    OK=false
+    WARN="$WARN gunzip: $(tr -d '\r"' < /tmp/gunzip.err 2>/dev/null | tr '\n' ' ' | cut -c1-140)"
+fi
+
+SHA_MATCH=null
+if [ -n "$EXPECT" ]; then
+    if [ "$EXPECT" = "$GOTSHA" ]; then SHA_MATCH=true; else SHA_MATCH=false; fi
+fi
+
+WARN=$(printf '%s' "$WARN" | tr -d '"\\' | tr '\n' ' ')
+echo "$(date '+%T') done ok=$OK bytes=$BYTES sha=$GOTSHA match=$SHA_MATCH gzip=$GZ warn=[$WARN]" >> "$LOG"
+
+printf '{"ok":%s,"file":"%s","received":%s,"written_bytes":%s,"gzip":%s,"sha256":"%s","sha_match":%s,"warning":"%s"}\n' \
+    "$OK" "$NAME" "$LEN" "$BYTES" "$GZ" "$GOTSHA" "$SHA_MATCH" "$WARN" > "$STATE"
+cat "$STATE"
+rm -f /tmp/up.magic /tmp/up.fifo
+cleanup_lock
+exit 0

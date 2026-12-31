@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI3399-C Recovery 控制台</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 system-ui, "Microsoft YaHei", sans-serif; background: #0f141b; color: #dbe2ea; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #8a97a8; margin-bottom: 22px; }
+  .card { background: #161d27; border: 1px solid #26303d; border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; color: #9fb0c3; font-weight: 600; letter-spacing: .02em; }
+  .kv { display: grid; grid-template-columns: 110px 1fr; row-gap: 4px; font-size: 14px; }
+  .kv div:nth-child(odd) { color: #7d8b9c; }
+  input[type=file] { width: 100%; margin: 6px 0 10px; }
+  input[type=text] { width: 100%; background: #0f141b; color: #dbe2ea; border: 1px solid #2c3846; border-radius: 6px; padding: 8px 10px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .row { margin: 10px 0; }
+  label { font-size: 13px; color: #7d8b9c; }
+  .btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+  button { background: #2563eb; color: #fff; border: 0; border-radius: 7px; padding: 9px 18px; font-size: 14px; cursor: pointer; }
+  button:disabled { background: #334155; color: #94a3b8; cursor: not-allowed; }
+  button.secondary { background: #263244; }
+  button.danger { background: #b91c1c; }
+  #bar { height: 14px; background: #0f141b; border: 1px solid #2c3846; border-radius: 8px; overflow: hidden; margin: 12px 0 6px; display: none; }
+  #bar > div { height: 100%; width: 0; background: linear-gradient(90deg,#2563eb,#38bdf8); transition: width .2s; }
+  #prog { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: #9fb0c3; min-height: 20px; }
+  pre { background: #0b1017; border: 1px solid #26303d; border-radius: 8px; padding: 10px 12px; overflow: auto; font-size: 12.5px; white-space: pre-wrap; word-break: break-all; display: none; }
+  .ok { color: #4ade80; } .bad { color: #f87171; } .warn { color: #fbbf24; }
+  .hint { font-size: 13px; color: #7d8b9c; }
+  code { background: #0f141b; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AI3399-C Recovery 控制台</h1>
+  <div class="sub">板载恢复系统（initramfs，不走 eMMC 根文件系统）· 正在喂 MCU 看门狗，刷写不限时 · 只支持整盘 .img / .img.gz</div>
+
+  <div class="card">
+    <h2>板卡状态</h2>
+    <div class="kv">
+      <div>型号</div><div id="model">-</div>
+      <div>eth0 地址</div><div id="ip">-</div>
+      <div>网络方式</div><div id="net">-</div>
+      <div>eMMC 容量</div><div id="emmc">-</div>
+      <div>运行时间</div><div id="up">-</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>上传镜像并刷写 eMMC</h2>
+    <div class="row">
+      <label>镜像文件（<code>.img</code> 或 <code>.img.gz</code>，会从 eMMC 第 0 扇区整盘覆盖）</label>
+      <input type="file" id="file" accept=".img,.gz,.img.gz">
+    </div>
+    <div class="row">
+      <label>SHA256（可选，填的是你上传文件的 sha256；填了就会在写入时流式校验）</label>
+      <input type="text" id="sha" placeholder="例如 release 里 .sha256 文件的第一段" spellcheck="false">
+    </div>
+    <div id="bar"><div></div></div>
+    <div id="prog">等待选择文件…</div>
+    <div class="btns">
+      <button id="go" disabled>开始刷写</button>
+      <button id="rebootSys" class="secondary" disabled>重启进入系统（清除 recovery 标记）</button>
+      <button id="rebootRec" class="secondary">重启回恢复台</button>
+    </div>
+    <pre id="out"></pre>
+    <p class="hint">刷写过程中请勿断电、不要关闭页面。完成后点击“重启进入系统”。<br>
+    如果页面显示的结果里 <code>ok</code> 为 false 或 <code>sha_match</code> 为 false，请重新上传。</p>
+  </div>
+</div>
+
+<script>
+const $ = function (id) { return document.getElementById(id); };
+let flashing = false;
+
+function fmtBytes(n) {
+  n = Number(n || 0);
+  if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GiB';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MiB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KiB';
+  return n + ' B';
+}
+function setBar(frac) { $('bar').style.display = 'block'; $('bar').firstElementChild.style.width = Math.max(0, Math.min(100, frac * 100)) + '%'; }
+function showOut(text, cls) { const o = $('out'); o.style.display = 'block'; o.textContent = text; o.className = cls || ''; }
+
+async function refresh() {
+  try {
+    const r = await fetch('/cgi-bin/status', { cache: 'no-store' });
+    const s = await r.json();
+    $('model').textContent = s.model || '-';
+    $('ip').textContent = s.eth0 || '-';
+    $('net').textContent = s.net || '-';
+    $('emmc').textContent = fmtBytes(s.emmc_bytes);
+    $('up').textContent = Math.round(s.uptime || 0) + ' s';
+    return s;
+  } catch (e) { return null; }
+}
+
+$('file').addEventListener('change', function () {
+  const f = this.files && this.files[0];
+  $('go').disabled = !f || flashing;
+  $('prog').textContent = f ? ('已选择：' + f.name + '（' + fmtBytes(f.size) + '）') : '等待选择文件…';
+  $('out').style.display = 'none';
+});
+
+function doFlash() {
+  const f = $('file').files[0];
+  if (!f) return;
+  flashing = true;
+  $('go').disabled = true; $('rebootSys').disabled = true; $('rebootRec').disabled = true;
+  $('out').style.display = 'none';
+  let sha = ($('sha').value || '').trim().toLowerCase().replace(/[^0-9a-f]/g, '');
+  const url = '/cgi-bin/flash?name=' + encodeURIComponent(f.name) + (sha ? ('&sha=' + sha) : '');
+  const xhr = new XMLHttpRequest();
+  const t0 = Date.now();
+  xhr.open('POST', url, true);
+  xhr.upload.onprogress = function (e) {
+    if (e.lengthComputable) {
+      const frac = e.loaded / e.total;
+      setBar(frac);
+      $('prog').textContent = '上传 ' + fmtBytes(e.loaded) + ' / ' + fmtBytes(e.total) +
+        ' (' + (frac * 100).toFixed(1) + '%)  ' + ((Date.now() - t0) / 1000).toFixed(0) + 's' +
+        (frac >= 1 ? '  — 上传完成，正在解压/写入 eMMC，请稍候…' : '');
+    }
+  };
+  xhr.onload = function () {
+    let st = null;
+    try { st = JSON.parse(xhr.responseText); } catch (e) {}
+    flashing = false;
+    $('rebootSys').disabled = false; $('rebootRec').disabled = false; $('go').disabled = false;
+    if (!st) { showOut('服务器返回异常: HTTP ' + xhr.status + '\n' + xhr.responseText, 'bad'); return; }
+    if (st.ok) {
+      setBar(1);
+      $('prog').textContent = '刷写完成：已接收 ' + fmtBytes(st.received) + '，写入 ' + fmtBytes(st.written_bytes) +
+        '，耗时 ' + ((Date.now() - t0) / 1000).toFixed(0) + 's';
+      let msg = '刷写完成 ✔\n  文件: ' + (st.file || f.name) + '\n  上传大小: ' + fmtBytes(st.received) +
+        '\n  解压后写入: ' + fmtBytes(st.written_bytes) + (st.gzip ? ' (gzip)' : ' (raw)') +
+        '\n  上传流 sha256: ' + (st.sha256 || '-');
+      if (st.sha_match === true) msg += '\n  sha256 校验: 通过 ✔';
+      else if (st.sha_match === false) msg += '\n  sha256 校验: 不一致 ✘ （请核对文件！）';
+      if (st.warning) msg += '\n  警告: ' + st.warning;
+      msg += '\n\n现在请点击“重启进入系统”。';
+      showOut(msg, (st.sha_match === false) ? 'bad' : 'ok');
+    } else {
+      showOut('刷写失败: ' + (st.error || JSON.stringify(st)), 'bad');
+      $('prog').textContent = '刷写失败';
+    }
+  };
+  xhr.onerror = function () {
+    flashing = false;
+    $('rebootSys').disabled = false; $('rebootRec').disabled = false; $('go').disabled = false;
+    $('prog').textContent = '连接中断/出错';
+    showOut('上传中断或连接断开，请检查网络后重试（若已开始写入，eMMC 可能已被部分覆盖，请重新进入恢复台再刷一次）。', 'bad');
+  };
+  xhr.send(f);
+}
+$('go').onclick = doFlash;
+
+async function doReboot(mode) {
+  try {
+    const r = await fetch('/cgi-bin/reboot?mode=' + mode, { cache: 'no-store' });
+    const j = await r.json();
+    showOut('正在重启 (' + mode + '): ' + JSON.stringify(j), '');
+    $('prog').textContent = '板子重启中，页面稍后会断开…';
+  } catch (e) { showOut('重启请求已发送或连接已断开: ' + e, ''); }
+}
+$('rebootSys').onclick = function () { if (confirm('重启并进入 eMMC 上的系统？\\n（会先清除 recovery 标记）')) doReboot('system'); };
+$('rebootRec').onclick = function () { doReboot('recovery'); };
+
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

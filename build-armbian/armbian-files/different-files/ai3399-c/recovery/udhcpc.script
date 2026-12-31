@@ -1,0 +1,22 @@
+#!/bin/sh
+# udhcpc hook script for the AI3399-C recovery initramfs
+case "$1" in
+    deconfig)
+        ip addr flush dev "$interface" 2>/dev/null
+        ip link set dev "$interface" up 2>/dev/null
+        ;;
+    bound|renew)
+        ip addr flush dev "$interface" 2>/dev/null
+        if [ -n "$mask" ]; then
+            ip addr add "$ip/$mask" dev "$interface" 2>/dev/null
+        elif [ -n "$subnet" ]; then
+            ip addr add "$ip/$subnet" dev "$interface" 2>/dev/null
+        else
+            ip addr add "$ip/24" dev "$interface" 2>/dev/null
+        fi
+        if [ -n "$router" ]; then
+            ip route add default via "$router" dev "$interface" 2>/dev/null
+        fi
+        ;;
+esac
+exit 0

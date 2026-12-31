@@ -1,0 +1,49 @@
+#!/bin/sh
+# AI3399-C built-in recovery console (initramfs PID 1)
+#
+# - feeds the onboard MCU watchdog (I2C0 addr 0x70 <- 0x20 0x01 every 10 s)
+# - brings up eth0 (DHCP, static fallback 192.168.100.250/24)
+# - serves the web flashing console on port 80 (busybox httpd + CGI)
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts /tmp /mnt /www
+mount -t tmpfs tmpfs /tmp 2>/dev/null
+hostname ai3399c-recovery 2>/dev/null
+ip link set lo up 2>/dev/null
+
+log() { echo "[ai3399c-recovery] $*" > /dev/kmsg 2>/dev/null; }
+
+# --- onboard MCU watchdog: I2C0 0x70 <- 0x20 0x01 every 10 s ---
+(
+    while :; do
+        i2cset -y 0 0x70 0x20 0x01 >/dev/null 2>&1 || \
+            i2cset -f -y 0 0x70 0x20 0x01 >/dev/null 2>&1
+        sleep 10
+    done
+) &
+
+# --- network: DHCP first, static fallback ---
+ip link set eth0 up 2>/dev/null
+(
+    udhcpc -i eth0 -s /bin/udhcpc.script -n -q -t 8 -T 1 >/dev/null 2>&1
+    if ! ip -4 addr show dev eth0 2>/dev/null | grep -q 'inet '; then
+        ifconfig eth0 192.168.100.250 netmask 255.255.255.0 up 2>/dev/null
+        echo "static 192.168.100.250/24" > /tmp/net.mode
+    else
+        echo "dhcp" > /tmp/net.mode
+    fi
+    log "network: $(cat /tmp/net.mode 2>/dev/null)"
+) &
+
+echo '{"state":"idle"}' > /tmp/flash.state
+: > /tmp/flash.log
+
+httpd -f -p 80 -h /www >/dev/null 2>&1 &
+log "httpd started on :80"
+
+# stay alive (init must not exit)
+while :; do sleep 3600; done

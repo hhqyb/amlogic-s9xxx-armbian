@@ -1,0 +1,97 @@
+#!/bin/bash
+#===========================================================================
+# ai3399c-recovery - manage the built-in AI3399-C recovery console
+#
+# The image ships a small initramfs recovery console at
+#   /boot/recovery/initrd.cpio.gz
+# and /boot/boot.cmd checks for the flag file
+#   /boot/recovery.flag
+# before booting the normal system.  When the flag exists, U-Boot boots the
+# recovery initramfs instead, which:
+#   - feeds the onboard MCU watchdog (I2C0 0x70 <- 0x20 0x01 every 10 s),
+#     so flashing is not interrupted by the ~300 s power cycle,
+#   - brings up eth0 (DHCP, fallback 192.168.100.250/24),
+#   - serves a web console on port 80: upload a full disk image (.img or
+#     .img.gz) and stream it straight to /dev/mmcblk0.
+#
+# Usage:
+#   ai3399c-recovery status        show flag / initrd / boot script state
+#   ai3399c-recovery on            create the flag; next reboot enters recovery
+#   ai3399c-recovery reboot        "on" + reboot right now
+#   ai3399c-recovery off           remove the flag
+#
+# Notes:
+#   - System must be booted from the same eMMC (flag lives on /boot).
+#   - Entering recovery without flashing leaves the flag in place; use the
+#     web page's "重启进入系统（清除 recovery 标记）" or boot with the flag
+#     removed.  If you cannot boot the system, mount eMMC /boot on a PC and
+#     delete recovery.flag.
+#   - Flashing a new full-disk image overwrites the flag automatically.
+#===========================================================================
+
+set -uo pipefail
+
+FLAG="/boot/recovery.flag"
+INITRD="/boot/recovery/initrd.cpio.gz"
+BOOTCMD="/boot/boot.cmd"
+
+log()  { printf '[ai3399c-recovery] %s\n' "$*"; }
+die()  { printf '[ai3399c-recovery] 错误: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    awk 'NR == 1 { next }
+         /^#====/ { c++; if (c == 2) exit; next }
+         { sub(/^# ?/, ""); print }' "$0"
+    exit "${1:-0}"
+}
+
+cmd="${1:-status}"
+case "${cmd}" in
+    -h|--help|help) usage 0 ;;
+esac
+
+case "${cmd}" in
+    status)
+        if [ -f "${INITRD}" ] && [ -s "${INITRD}" ]; then
+            echo "recovery initrd:  ${INITRD} ($(stat -c %s "${INITRD}" 2>/dev/null) 字节)"
+        else
+            echo "recovery initrd:  缺失 (${INITRD})"
+        fi
+        if [ -f "${BOOTCMD}" ] && grep -q 'recovery.flag' "${BOOTCMD}" 2>/dev/null; then
+            echo "boot.cmd:         已包含 recovery 分支"
+        else
+            echo "boot.cmd:         未找到 recovery 分支 (${BOOTCMD})"
+        fi
+        if [ -e "${FLAG}" ]; then
+            echo "recovery.flag:    存在 -> 下次开机进入 recovery 控制台"
+        else
+            echo "recovery.flag:    不存在 -> 下次开机正常进入系统"
+        fi
+        ;;
+    on|reboot)
+        [ -s "${INITRD}" ] || die "缺少 ${INITRD}。当前镜像可能不是带内置 recovery 的版本，或 /boot 挂载异常。"
+        if ! grep -q 'recovery.flag' "${BOOTCMD}" 2>/dev/null; then
+            die "${BOOTCMD} 中没有 recovery 分支，开机不会进入 recovery（需要带 recovery 支持的镜像）。"
+        fi
+        touch "${FLAG}" || die "无法创建 ${FLAG}（/boot 只读？）"
+        sync
+        log "已创建 ${FLAG}：下次开机会进入 recovery 控制台（网页 http://<板子IP>/）"
+        if [ "${cmd}" = "reboot" ]; then
+            log "正在重启..."
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl reboot --force --force || true
+            fi
+            reboot -f || true
+            sleep 20
+            die "复位命令已发出但系统仍在运行，请手动重启"
+        fi
+        ;;
+    off)
+        rm -f "${FLAG}"
+        sync
+        log "已移除 ${FLAG}：下次开机正常进入系统"
+        ;;
+    *)
+        echo "未知命令: ${cmd}" >&2
+        usage 1 ;;
+esac
