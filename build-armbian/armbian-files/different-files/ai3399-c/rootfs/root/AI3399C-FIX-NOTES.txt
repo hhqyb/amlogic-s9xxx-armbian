@@ -46,3 +46,14 @@ at image build time and need no manual setup on the board:
      (adjust_kernel_files_cmd hooks the DTB patch and enables the units)
    - .github/workflows/build-ai3399c-trixie-server.yml builds and publishes
      the image (Release asset + .sha256).
+
+5) Entering BootROM MaskROM (USB download) from Linux by command
+   - Helper: /usr/local/sbin/ai3399c-maskrom (bash; needs root + /dev/mem)
+       ai3399c-maskrom status    # show boot-mode register (0xFF320300) + USB-C OTG state
+       ai3399c-maskrom enter     # write 0xEF08A53C to 0xFF320300 and reset -> MaskROM
+       ai3399c-maskrom arm       # only write the magic (takes effect on next reset)
+       ai3399c-maskrom cancel    # restore BOOT_NORMAL (0x5242C300)
+   - Verified on this board: after "enter" the board stops booting Linux and the
+     host enumerates USB 2207:330c ("Rockusb Device", Fuzhou Rockchip) = MaskROM.
+   - Connect USB-C OTG (J13) to the host first; MaskROM has no console/network.
+     Exit by power-cycling the board or with a host-side reset/flash tool.

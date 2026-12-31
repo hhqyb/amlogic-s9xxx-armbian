@@ -64,3 +64,21 @@ uptime                                      # 应稳定超过 300 s
 - 回退回拨保护：删除 `fake-hwclock-load.service.d/20-ai3399c-clock.conf` 后
   `systemctl daemon-reload`。
 - 完整说明见板内 `/root/AI3399C-FIX-NOTES.txt`。
+
+## 附：命令进入 MaskROM
+
+镜像内提供 `/usr/local/sbin/ai3399c-maskrom`（root 运行，读写 `/dev/mem` 的 `0xFF320300`）：
+
+```bash
+ai3399c-maskrom status    # 查看 boot-mode 寄存器与 USB-C OTG 状态
+ai3399c-maskrom enter     # 写 0xEF08A53C 并复位，进入 RK3399 BootROM MaskROM
+ai3399c-maskrom arm       # 仅写入魔术字（下次任意复位生效，可 cancel 撤销）
+ai3399c-maskrom cancel    # 恢复 BOOT_NORMAL(0x5242C300)
+```
+
+原理：RK3399 用 PMUGRF_OS_REG0 `0xFF320300` 传递下次启动模式，`0xEF08A53C`
+（BOOT_BROM_DOWNLOAD）会让 idbloader 里的 TPL 把控制权交还 BootROM，从而进入 USB
+MaskROM（主机 `lsusb` 显示 `2207:330c`，`rkdeveloptool ld` 显示 `Maskrom`）。主线
+Linux/PSCI 不解析 `reboot loader/maskrom`，主线 U-Boot 也无 rockusb，所以板上命令只能
+走这条寄存器路线。前提：先把 USB-C OTG（J13）接到主机；退出 MaskROM 需断电重启或由
+主机端复位/刷写。

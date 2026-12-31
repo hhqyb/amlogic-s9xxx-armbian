@@ -1,0 +1,262 @@
+#!/bin/bash
+#===========================================================================
+# ai3399c-maskrom - enter RK3399 BootROM MaskROM (USB download) mode from Linux
+#
+# Board: Signway AI3399-C (rk3399, compatible "signway,rk3399-ai3399c-lvds")
+# Tested on Armbian 27.02.0 / kernel 6.18.71-ophub, U-Boot 2020.10-armbian.
+#
+# How it works:
+#   RK3399 keeps the next boot mode in PMUGRF_OS_REG0 (0xFF320300).
+#   Writing 0xEF08A53C (BOOT_BROM_DOWNLOAD) and resetting makes the first
+#   stage loader (TPL, inside idbloader) hand control back to the BootROM,
+#   which then enters USB download mode = MaskROM (USB 2207:330c).
+#
+#   Mainline Linux/PSCI ignores "reboot loader/maskrom" strings and the
+#   mainline U-Boot on this image has no rockusb, so the register write is
+#   the only on-board command route to MaskROM.
+#
+# Usage:
+#   ai3399c-maskrom status          show boot-mode register + USB-C OTG state
+#   ai3399c-maskrom enter           write magic, reset -> MaskROM
+#   ai3399c-maskrom arm             write magic only (takes effect next reset)
+#   ai3399c-maskrom cancel          restore BOOT_NORMAL (cancel an armed magic)
+#
+# Options:
+#   -f, --force      skip the USB-C OTG partner check / board compatible check
+#   -n, --no-reboot  same as "arm" when used with "enter"
+#   -h, --help       this help
+#
+# Notes:
+#   - Must run as root (uses /dev/mem).
+#   - Connect the USB-C OTG port (J13) to the host BEFORE entering MaskROM.
+#     MaskROM has no console/network; use rkdeveloptool (lsusb: 2207:330c)
+#     or RKDevTool on the host. Exit by power-cycling the board (or with a
+#     host-side reset after flashing).
+#===========================================================================
+
+set -uo pipefail
+
+REG_ADDR="0xFF320300"
+BOOT_NORMAL="0x5242C300"
+BOOT_BROM_DOWNLOAD="0xEF08A53C"
+
+FORCE=0
+NO_REBOOT=0
+CMD=""
+
+usage() {
+    awk 'NR == 1 { next }
+         /^#====/ { c++; if (c == 2) exit; next }
+         { sub(/^# ?/, ""); print }' "$0"
+    exit "${1:-0}"
+}
+
+log()  { printf '[ai3399c-maskrom] %s\n' "$*"; }
+warn() { printf '[ai3399c-maskrom] 警告: %s\n' "$*" >&2; }
+die()  { printf '[ai3399c-maskrom] 错误: %s\n' "$*" >&2; exit 1; }
+
+# Parse arguments
+while [ $# -gt 0 ]; do
+    case "$1" in
+        status|enter|arm|cancel)
+            CMD="$1" ;;
+        -f|--force)
+            FORCE=1 ;;
+        -n|--no-reboot)
+            NO_REBOOT=1 ;;
+        -h|--help)
+            usage 0 ;;
+        *)
+            warn "未知参数: $1"
+            usage 1 ;;
+    esac
+    shift
+done
+[ -n "${CMD}" ] || CMD="status"
+
+# Read/write the boot-mode register through /dev/mem.
+# reg_io read          -> prints current value as 0xXXXXXXXX
+# reg_io write <value> -> writes value, verifies readback, prints value
+reg_io() {
+    python3 - "$1" "${2:-}" "${REG_ADDR}" <<'PY'
+import mmap, os, struct, sys
+
+mode = sys.argv[1]
+val = int(sys.argv[2], 0) if sys.argv[2] else 0
+addr = int(sys.argv[3], 0)
+page = addr & ~0xFFF
+off = addr - page
+
+try:
+    fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+except OSError as exc:
+    sys.stderr.write("cannot open /dev/mem: %s\n" % exc)
+    sys.exit(1)
+try:
+    mm = mmap.mmap(fd, 4096, offset=page)
+except OSError as exc:
+    sys.stderr.write("/dev/mem mmap failed (CONFIG_STRICT_DEVMEM/IO_STRICT_DEVMEM?): %s\n" % exc)
+    sys.exit(1)
+
+if mode == "read":
+    print("0x%08X" % struct.unpack_from("<I", mm, off)[0])
+elif mode == "write":
+    struct.pack_into("<I", mm, off, val)
+    got = struct.unpack_from("<I", mm, off)[0]
+    print("0x%08X" % got)
+    if got != val:
+        sys.stderr.write("readback mismatch: wrote 0x%08X, read 0x%08X\n" % (val, got))
+        sys.exit(2)
+else:
+    sys.stderr.write("bad mode\n")
+    sys.exit(1)
+mm.close()
+os.close(fd)
+PY
+}
+
+reg_name() {
+    case "$(printf '0x%08X' "$(( $1 ))")" in
+        0x5242C300) echo "BOOT_NORMAL (正常启动)" ;;
+        0x5242C301) echo "BOOT_LOADER (厂商 loader/rockusb；主线 U-Boot 不处理)" ;;
+        0x5242C303) echo "BOOT_RECOVERY (recovery)" ;;
+        0x5242C309) echo "BOOT_FASTBOOT (U-Boot fastboot preboot)" ;;
+        0x5242C30B) echo "BOOT_CHARGING" ;;
+        0x5242C30C) echo "BOOT_UMS" ;;
+        0xEF08A53C) echo "BOOT_BROM_DOWNLOAD (下次复位进入 MaskROM)" ;;
+        *)          echo "UNKNOWN" ;;
+    esac
+}
+
+board_ok() {
+    local compat=""
+    [ -r /proc/device-tree/compatible ] && compat="$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)"
+    case "${compat}" in
+        *"signway,rk3399"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Returns: sets OTG_PARTNER (1/0), OTG_ROLE (raw data_role string)
+otg_state() {
+    OTG_PARTNER=0
+    OTG_ROLE=""
+    local p
+    for p in /sys/class/typec/port*-partner /sys/class/typec/port*-partner/uevent; do
+        [ -e "${p}" ] && OTG_PARTNER=1 && break
+    done
+    for p in /sys/class/typec/port*/data_role; do
+        [ -r "${p}" ] && OTG_ROLE="$(cat "${p}" 2>/dev/null)" && break
+    done
+}
+
+decide_otg() {
+    otg_state
+    if [ "${OTG_PARTNER}" -eq 0 ]; then
+        if [ "${FORCE}" -eq 1 ]; then
+            warn "未检测到 USB-C OTG 对端（--force 已跳过检查）"
+        else
+            warn "未检测到 USB-C OTG 对端（/sys/class/typec/port*-partner 不存在）。"
+            warn "进入 MaskROM 后板子只能通过 USB-C OTG(J13) 与主机通信，没有主机就只能断电重启退出。"
+            die "请先把 USB-C OTG 接到电脑；确认无需主机也要继续请加 --force"
+        fi
+    else
+        case "${OTG_ROLE}" in
+            *"[host]"*)
+                warn "Type-C 当前角色为 host（${OTG_ROLE}），对端可能不是主机或将由 BootROM 强制切到 device，继续。" ;;
+        esac
+    fi
+}
+
+do_status() {
+    local reg
+    if ! reg="$(reg_io read 2>/dev/null)"; then
+        echo "寄存器读取失败（需要 root 且 /dev/mem 可读）"
+    else
+        printf '%-18s %s  %s\n' "boot-mode reg:" "${reg}" "$(reg_name "${reg}")"
+    fi
+    if board_ok; then
+        echo "board:            AI3399-C (兼容字符串匹配 signway,rk3399*)"
+    else
+        echo "board:            非 AI3399-C 或无法读取 /proc/device-tree/compatible"
+    fi
+    otg_state
+    if [ "${OTG_PARTNER}" -eq 1 ]; then
+        echo "USB-C OTG:        检测到对端  data_role=${OTG_ROLE:-unknown}"
+    else
+        echo "USB-C OTG:        未检测到对端（/sys/class/typec/port*-partner 不存在）"
+    fi
+}
+
+require_root() {
+    [ "$(id -u)" -eq 0 ] || die "请用 root 运行（需要访问 /dev/mem）"
+}
+
+check_board() {
+    if ! board_ok && [ "${FORCE}" -ne 1 ]; then
+        die "当前设备树不是 signway,rk3399*（AI3399-C）；确认要在本机执行请加 --force"
+    fi
+}
+
+# 0xFF320300 currently holds this value (safe to arm when normal)
+read_current_reg() {
+    local reg
+    reg="$(reg_io read)" || die "无法读取 ${REG_ADDR}（需要 root 且 /dev/mem 可读写）"
+    echo "${reg}"
+}
+
+write_reg() {
+    local val="$1" got
+    got="$(reg_io write "${val}")" || die "写 ${REG_ADDR}=${val} 失败"
+    [ "$(printf '0x%08X' "$(( got ))")" = "$(printf '0x%08X' "$(( val ))")" ] || die "写后回读不一致: ${got}"
+    log "已写入 ${REG_ADDR} = ${got} ($(reg_name "${got}"))"
+}
+
+do_arm() {
+    local reg
+    reg="$(read_current_reg)"
+    log "当前 ${REG_ADDR} = ${reg} ($(reg_name "${reg}"))"
+    write_reg "${BOOT_BROM_DOWNLOAD}"
+    sync
+}
+
+do_cancel() {
+    write_reg "${BOOT_NORMAL}"
+    sync
+}
+
+do_enter() {
+    decide_otg
+    do_arm
+    if [ "${NO_REBOOT}" -eq 1 ]; then
+        log "已 arm MaskROM 但未重启（下次任意复位生效）；取消请运行: $0 cancel"
+        return 0
+    fi
+    log "即将复位进入 MaskROM；请在主机上查看 lsusb: 2207:330c 或 rkdeveloptool ld -> Maskrom"
+    log "退出方式：板子断电重启，或在主机端用刷机工具复位/刷写后重启"
+    sync
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl reboot --force --force || true
+    fi
+    reboot -f || true
+    sleep 30
+    die "复位命令已发出但系统仍在运行，请手动断电重启"
+}
+
+case "${CMD}" in
+    status)
+        do_status ;;
+    arm)
+        require_root
+        check_board
+        do_arm
+        log "已 arm MaskROM（下次任意复位生效）；取消请运行: $0 cancel" ;;
+    cancel)
+        require_root
+        check_board
+        do_cancel ;;
+    enter)
+        require_root
+        check_board
+        do_enter ;;
+esac
