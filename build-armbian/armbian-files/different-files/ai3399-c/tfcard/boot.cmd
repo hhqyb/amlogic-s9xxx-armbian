@@ -10,10 +10,13 @@ setenv aic_dev "${devtype} ${devnum}:${distro_bootpart}"
 echo "AI3399C TF recovery: booting from ${aic_dev}"
 
 # One-shot bypass: when /SKIP exists on the card (written by the recovery web
-# UI's "reboot into system"), boot the eMMC system instead.  If the eMMC boot
-# fails and returns, fall through and boot the recovery console from this card.
+# UI's "reboot into system"), boot the eMMC system instead.  The flag is
+# removed here by U-Boot before booting, so it never stays on the card even
+# if the eMMC system is an old image without ai3399c-tfcard-unsetskip.service.
+# If the eMMC boot fails and returns, fall through to the recovery console.
 if test -e ${aic_dev} /SKIP; then
-	echo "AI3399C TF recovery: /SKIP found -> booting the eMMC system"
+	echo "AI3399C TF recovery: /SKIP found -> removing it and booting the eMMC system"
+	fatrm ${aic_dev} /SKIP
 	run bootcmd_mmc0
 	echo "AI3399C TF recovery: eMMC boot failed, falling back to recovery"
 fi
