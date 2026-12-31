@@ -19,6 +19,8 @@ IP4=$(ip -4 addr show dev eth0 2>/dev/null | grep -oE 'inet [0-9.]+' | cut -d' '
 [ -n "$IP4" ] || IP4=""
 MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null | tr -d '"')
 NETMODE=$(cat /tmp/net.mode 2>/dev/null)
+BOOTSRC=$(cat /tmp/bootsrc 2>/dev/null)
+[ -n "$BOOTSRC" ] || BOOTSRC="emmc"
 
-printf '{"ok":true,"flash":%s,"uptime":%s,"mem_mb":%s,"emmc_bytes":%s,"eth0":"%s","net":"%s","model":"%s","kboot":true}\n' \
-    "$STATE" "$UP" "$MEM_MB" "$EMMC" "$IP4" "$NETMODE" "$MODEL"
+printf '{"ok":true,"flash":%s,"uptime":%s,"mem_mb":%s,"emmc_bytes":%s,"eth0":"%s","net":"%s","model":"%s","bootsrc":"%s","kboot":true}\n' \
+    "$STATE" "$UP" "$MEM_MB" "$EMMC" "$IP4" "$NETMODE" "$MODEL" "$BOOTSRC"

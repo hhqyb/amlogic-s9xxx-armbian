@@ -121,3 +121,19 @@ ai3399c-recovery off      # 移除 flag（下次正常进系统）
 安全兜底：recovery 无法获得 IPv4 时会自动清除 `recovery.flag` 并重启回正常系统。
 注意：recovery 文件放在 eMMC 的 `/boot` 分区，用 RKDevTool 整盘刷写其它镜像会覆盖它们；
 U-Boot 损坏时仍需用 `ai3399c-maskrom`（或短接点）进 MaskROM 兜底。
+
+## 附：TF 恢复卡（`ai3399c-recovery-tfcard.img.gz`）
+
+把 144 MiB 的卡镜像写入 TF 卡（Etcher、`dd` 或板上 `gzip -dc ... | dd of=/dev/mmcblk1 bs=4M`）：
+
+- **插卡上电 → 自动进入 recovery 网页控制台**（U-Boot 的 `boot_targets=mmc1 mmc0 ...` 先扫描 TF 卡，
+  `mmc1` 即 TF；卡上 `/boot.scr` 直接加载卡里的 `/Image`、`/initrd.gz`、`/board.dtb` 启动恢复台）。
+  eMMC 里是什么系统都不影响，页面显示启动来源“TF 恢复卡”，刷写目标仍是板载 eMMC。
+- **拔卡上电 → 正常从 eMMC 启动**。
+- 卡布局：`[0,16 MiB)` 为从成品镜像复制的引导区（idbloader/trust/U-Boot 原始偏移，eMMC 引导损坏时
+  BootROM 可直接从卡启动）；MBR 分区表；分区 1 为 FAT32（卷标 `AI3399CREC`，16 MiB 起），
+  根目录 `boot.scr`、`Image`、`initrd.gz`、`board.dtb`（8.3 文件名、Windows 可直接查看）。
+- 恢复台通过 `ai3399c.bootsrc=tf` 内核参数识别 TF 模式；页面有提示：插着卡重启仍会回到恢复台，
+  要去系统请先拔卡再上电。`/cgi-bin/reboot?mode=system` 在 TF 模式下同样只清 eMMC 上的 `recovery.flag` 并重启。
+- 限制：eMMC 里的 U-Boot/引导被刷坏时，是否能用卡启动取决于 BootROM 是否优先选择 SD（RK3399 卡上引导区
+  已备好，理论可行）；无论如何短接点/`ai3399c-maskrom` 的 MaskROM 兜底仍然有效。

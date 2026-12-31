@@ -42,6 +42,7 @@
     <h2>板卡状态</h2>
     <div class="kv">
       <div>型号</div><div id="model">-</div>
+      <div>启动来源</div><div id="bootsrc">-</div>
       <div>eth0 地址</div><div id="ip">-</div>
       <div>网络方式</div><div id="net">-</div>
       <div>eMMC 容量</div><div id="emmc">-</div>
@@ -68,13 +69,16 @@
     </div>
     <pre id="out"></pre>
     <p class="hint">刷写过程中请勿断电、不要关闭页面。完成后点击“重启进入系统”。<br>
-    如果页面显示的结果里 <code>ok</code> 为 false 或 <code>sha_match</code> 为 false，请重新上传。</p>
+    如果页面显示的结果里 <code>ok</code> 为 false 或 <code>sha_match</code> 为 false，请重新上传。<br>
+    <b>TF 恢复卡模式</b>（启动来源显示“TF 恢复卡”）：刷写目标仍是板载 eMMC；插着该卡时开机总会进入本恢复台，
+    想启动 eMMC 上的系统请先拔出 TF 卡再上电，或按页面提示拔出后重启。</p>
   </div>
 </div>
 
 <script>
 const $ = function (id) { return document.getElementById(id); };
 let flashing = false;
+let lastStatus = null;
 
 function fmtBytes(n) {
   n = Number(n || 0);
@@ -90,7 +94,9 @@ async function refresh() {
   try {
     const r = await fetch('/cgi-bin/status', { cache: 'no-store' });
     const s = await r.json();
+    lastStatus = s;
     $('model').textContent = s.model || '-';
+    $('bootsrc').textContent = (s.bootsrc === 'tf') ? 'TF 恢复卡（刷写目标仍为板载 eMMC）' : 'eMMC（内置 recovery）';
     $('ip').textContent = s.eth0 || '-';
     $('net').textContent = s.net || '-';
     $('emmc').textContent = fmtBytes(s.emmc_bytes);
@@ -167,7 +173,13 @@ async function doReboot(mode) {
     $('prog').textContent = '板子重启中，页面稍后会断开…';
   } catch (e) { showOut('重启请求已发送或连接已断开: ' + e, ''); }
 }
-$('rebootSys').onclick = function () { if (confirm('重启并进入 eMMC 上的系统？\\n（会先清除 recovery 标记）')) doReboot('system'); };
+$('rebootSys').onclick = function () {
+  if (lastStatus && lastStatus.bootsrc === 'tf') {
+    if (confirm('当前从 TF 恢复卡启动：\n· 拔出 TF 卡后重启，才会从 eMMC 启动系统；\n· 不拔卡重启会再次进入本恢复台。\n\n确定现在重启？（请先拔卡或重启后拔卡重新上电）')) doReboot('system');
+  } else {
+    if (confirm('重启并进入 eMMC 上的系统？\n（会先清除 recovery 标记）')) doReboot('system');
+  }
+};
 $('rebootRec').onclick = function () { doReboot('recovery'); };
 
 refresh();

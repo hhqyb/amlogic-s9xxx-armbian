@@ -94,3 +94,21 @@ at image build time and need no manual setup on the board:
      boots normally.  Entering recovery from Linux: ai3399c-recovery reboot.
    - Safety: if no IPv4 can be configured, init removes recovery.flag and
      reboots back to the normal system.
+
+7) TF recovery card (ai3399c-recovery-tfcard.img.gz)
+   - Write the 144 MiB card image to a TF card (Etcher / dd / or on the board:
+     gzip -dc ai3399c-recovery-tfcard.img.gz | dd of=/dev/mmcblk1 bs=4M conv=fsync).
+   - Card layout: [0,16 MiB) bootloader area copied from the built image
+     (idbloader/trust/U-Boot at their raw offsets), MBR, FAT32 partition 1 at
+     16 MiB with boot.scr, Image, initrd.gz, board.dtb (copy of the patched
+     20 kHz dtb).  U-Boot distro boot scans mmc1 (the TF card) before mmc0
+     (eMMC), finds boot.scr and boots the recovery initramfs directly from the
+     card (kernel cmdline gets ai3399c.bootsrc=tf).
+   - Insert card + power on  -> recovery web console (flashing target is still
+     /dev/mmcblk0 = eMMC; page shows boot source "TF card").
+     Remove card + power on  -> normal boot from eMMC.
+   - While the card is inserted the board always enters recovery; to reboot
+     into the eMMC system, remove the card first.  The web UI warns about this
+     in TF mode.
+   - If eMMC's U-Boot is still intact, it scans the card first; if eMMC boot
+     is damaged, the card also carries its own bootloader copy for BootROM.

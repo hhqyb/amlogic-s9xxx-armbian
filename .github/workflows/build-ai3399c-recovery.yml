@@ -75,7 +75,8 @@ jobs:
           ( cd "$R" && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -9 ) > "$SRC/bootfs/recovery/initrd.cpio.gz"
           ls -l "$SRC/bootfs/recovery/initrd.cpio.gz"
           mkimage -C none -A arm -T script -d "$SRC/bootfs/boot.cmd" "$SRC/bootfs/boot.scr"
-          ls -l "$SRC/bootfs/boot.cmd" "$SRC/bootfs/boot.scr"
+          mkimage -C none -A arm -T script -d "$SRC/tfcard/boot.cmd" "$SRC/tfcard/boot.scr"
+          ls -l "$SRC/bootfs/boot.cmd" "$SRC/bootfs/boot.scr" "$SRC/tfcard/boot.cmd" "$SRC/tfcard/boot.scr"
 
       - name: Upload recovery artifacts
         uses: actions/upload-artifact@v4
@@ -85,4 +86,6 @@ jobs:
             build-armbian/armbian-files/different-files/ai3399-c/bootfs/recovery/initrd.cpio.gz
             build-armbian/armbian-files/different-files/ai3399-c/bootfs/boot.cmd
             build-armbian/armbian-files/different-files/ai3399-c/bootfs/boot.scr
+            build-armbian/armbian-files/different-files/ai3399-c/tfcard/boot.cmd
+            build-armbian/armbian-files/different-files/ai3399-c/tfcard/boot.scr
           if-no-files-found: error
