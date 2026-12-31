@@ -56,7 +56,7 @@ jobs:
           R=/tmp/recroot
           rm -rf "$R" && mkdir -p "$R"
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CONFIG_PREFIX="$R" install >/dev/null
-          SRC="build-armbian/armbian-files/different-files/ai3399-c"
+          SRC="${GITHUB_WORKSPACE}/build-armbian/armbian-files/different-files/ai3399-c"
           install -m 0755 "$SRC/recovery/init" "$R/init"
           install -m 0755 "$SRC/recovery/udhcpc.script" "$R/bin/udhcpc.script"
           mkdir -p "$R/www/cgi-bin"
