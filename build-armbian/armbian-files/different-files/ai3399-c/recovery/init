@@ -26,17 +26,25 @@ log() { echo "[ai3399c-recovery] $*" > /dev/kmsg 2>/dev/null; }
     done
 ) &
 
-# --- network: DHCP first, static fallback ---
+# --- network: DHCP first, static fallback (192.168.100.251/24) ---
 ip link set eth0 up 2>/dev/null
 (
-    udhcpc -i eth0 -s /bin/udhcpc.script -n -q -t 8 -T 1 >/dev/null 2>&1
-    if ! ip -4 addr show dev eth0 2>/dev/null | grep -q 'inet '; then
-        ifconfig eth0 192.168.100.250 netmask 255.255.255.0 up 2>/dev/null
-        echo "static 192.168.100.250/24" > /tmp/net.mode
-    else
+    udhcpc -i eth0 -s /bin/udhcpc.script -n -q -t 10 -T 1 >/dev/null 2>&1
+    if ip -4 addr show dev eth0 2>/dev/null | grep -q 'inet '; then
         echo "dhcp" > /tmp/net.mode
+    else
+        ifconfig eth0 192.168.100.251 netmask 255.255.255.0 up 2>/dev/null
+        echo "static 192.168.100.251/24" > /tmp/net.mode
     fi
-    log "network: $(cat /tmp/net.mode 2>/dev/null)"
+    IP4=$(ip -4 addr show dev eth0 2>/dev/null | grep -oE 'inet [0-9.]+' | cut -d' ' -f2 | head -n 1)
+    log "network: $(cat /tmp/net.mode 2>/dev/null) ip=${IP4:-none}"
+    # safety net: if we have no IPv4 at all, drop the recovery flag and reboot
+    # back to the normal system instead of staying unreachable forever
+    if [ -z "$IP4" ]; then
+        log "no IPv4 address, clearing recovery flag and rebooting"
+        mount /dev/mmcblk0p1 /mnt 2>/dev/null && { rm -f /mnt/recovery.flag; sync; umount /mnt; }
+        reboot -f
+    fi
 ) &
 
 echo '{"state":"idle"}' > /tmp/flash.state
