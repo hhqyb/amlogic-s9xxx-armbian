@@ -1,0 +1,9 @@
+#!/bin/sh
+# Bind the YUGA CLM920 (05c6:9025) serial interfaces to the option driver so
+# /dev/ttyUSB* appears (interface 0=DIAG, 1=ADB, 2=Modem/PPP, 3=AT).
+# Interface 4 (RMNET/QMI) is left on qmi_wwan (wwan0).
+# Called from /etc/udev/rules.d/90-ai3399c-4g.rules on USB device add.
+
+[ -e /sys/bus/usb-serial/drivers/option1/new_id ] || modprobe option 2>/dev/null || exit 0
+echo "05c6 9025" > /sys/bus/usb-serial/drivers/option1/new_id 2>/dev/null || true
+exit 0

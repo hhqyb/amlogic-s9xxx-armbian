@@ -1,0 +1,7 @@
+# AI3399-C onboard 4G modem: YUGA CLM920 (USB 05c6:9025, mini-PCIe slot).
+# Keep ModemManager away from it: the old CLM920 firmware resets/disconnects
+# when ModemManager's QMI probing enables profile-management features.
+# Instead use the vendor-supported option+PPP path (ai3399c-4g connect APN).
+ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="05c6", ATTR{idProduct}=="9025", ENV{ID_MM_DEVICE_IGNORE}="1"
+ACTION=="add|change", SUBSYSTEMS=="usb", ATTRS{idVendor}=="05c6", ATTRS{idProduct}=="9025", ENV{ID_MM_DEVICE_IGNORE}="1"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="05c6", ATTR{idProduct}=="9025", RUN+="/usr/local/sbin/ai3399c-4g-bind"

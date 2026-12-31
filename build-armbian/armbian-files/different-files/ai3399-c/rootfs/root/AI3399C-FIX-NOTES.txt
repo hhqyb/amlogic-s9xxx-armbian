@@ -117,23 +117,31 @@ at image build time and need no manual setup on the board:
    - If eMMC's U-Boot is still intact, it scans the card first; if eMMC boot
      is damaged, the card also carries its own bootloader copy for BootROM.
 
-8) Onboard 4G LTE modem (mini-PCIe slot, USB QMI module YUGA CLM920)
-   - The mini-PCIe slot is wired as USB 2.0 only; the modem enumerates as
-     05c6:9025 -> qmi_wwan -> /dev/cdc-wdm0 + wwan0 (not PCIe).
-   - Mainline Armbian has no rk-modem driver, so ai3399c-4g-power.service
-     drives the vendor GPIOs via sysfs at boot:
+8) Onboard 4G LTE modem (mini-PCIe slot, USB module YUGA CLM920, 05c6:9025)
+   - The mini-PCIe slot is USB 2.0 only: interface 0=DIAG 1=ADB 2=Modem(PPP)
+     3=AT 4=RMNET/QMI.  It is not a PCIe device.
+   - Mainline Armbian has no rk-modem driver, so ai3399c-4g-power.service drives
+     the vendor GPIOs via sysfs at boot:
        GPIO1_A3 (gpio1 line 3): module supply (vbat), active high
        GPIO1_A2 (gpio1 line 2): reset, active high
      Sequence: reset low -> vbat high -> 1 s -> reset high 1 s -> reset low;
      then waits up to 20 s for the 05c6 USB id (re-pulses once if needed).
-   - The image also ships ModemManager + libqmi-utils (mmcli, qmicli) and
-     NetworkManager. Helper: /usr/local/sbin/ai3399c-4g
-       ai3399c-4g status             # GPIO / USB / wwan0 / mmcli state
-       ai3399c-4g power              # re-run power + reset now
-       ai3399c-4g connect <APN> [name]   # create + bring up NM GSM connection
-       ai3399c-4g disconnect [name]
-     Or manually: mmcli -L; nmcli connection add type gsm ifname '*' \
-       con-name 4g apn <APN>; nmcli connection up 4g
-   - Enumeration takes ~15-20 s after boot; check
-     journalctl -u ai3399c-4g-power.  An inserted SIM with the correct APN is
-     required for a data connection.
+   - /etc/udev/rules.d/90-ai3399c-4g.rules:
+       * sets ID_MM_DEVICE_IGNORE=1 for 05c6:9025 (ModemManager's QMI probing
+         makes the old CLM920 firmware reset its USB every few seconds);
+       * calls /usr/local/sbin/ai3399c-4g-bind which adds 05c6:9025 to the
+         option driver -> ttyUSB6 (Modem/PPP) and ttyUSB7 (AT) appear,
+         interface 4 stays on qmi_wwan (wwan0, unused by the PPP path).
+   - Dialing uses the vendor-recommended option + pppd path (ppp package is
+     installed): /etc/ppp/peers/ai3399c-4g + /etc/chatscripts/ai3399c-4g-connect.
+     Helper /usr/local/sbin/ai3399c-4g:
+       ai3399c-4g status              # GPIO / USB / tty ports / ATI, CPIN, CSQ / ppp
+       ai3399c-4g power               # re-run power + reset now
+       ai3399c-4g at 'AT+CSQ'         # send an AT command to the AT port
+       ai3399c-4g connect [APN]       # dial (APN saved in /etc/ai3399c-4g.conf;
+                                      #  cmnet / 3gnet / ctnet ...)
+       ai3399c-4g disconnect          # stop pppd
+     pppd log: /var/log/ai3399c-4g-ppp.log
+   - Enumeration takes ~15-20 s after boot.  A registered SIM + antenna + the
+     correct APN are required for ppp0 to come up (bench test here had no
+     signal: AT+CSQ 99,99, so ATD returned ERROR -- expected).

@@ -1,0 +1,14 @@
+# AI3399-C 4G PPP peer (YUGA CLM920, Modem port ttyUSBX written by
+# /usr/local/sbin/ai3399c-4g at connect time).
+/dev/ttyUSB6
+115200
+linkname ai3399c-4g
+noauth
+defaultroute
+replacedefaultroute
+usepeerdns
+persist
+holdoff 10
+maxfail 0
+logfile /var/log/ai3399c-4g-ppp.log
+connect "/usr/sbin/chat -v -f /etc/chatscripts/ai3399c-4g-connect"

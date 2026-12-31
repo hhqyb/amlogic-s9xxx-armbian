@@ -140,11 +140,12 @@ U-Boot 损坏时仍需用 `ai3399c-maskrom`（或短接点）进 MaskROM 兜底�
 - 限制：eMMC 里的 U-Boot/引导被刷坏时，是否能用卡启动取决于 BootROM 是否优先选择 SD（RK3399 卡上引导区
   已备好，理论可行）；无论如何短接点/`ai3399c-maskrom` 的 MaskROM 兜底仍然有效。
 
-## 附：4G 模组（mini-PCIe USB QMI，YUGA CLM920）
+## 附：4G 模组（mini-PCIe，USB 模组 YUGA CLM920）
 
-板子的 mini-PCIe 插槽只走 USB 2.0，4G 模组是 **USB QMI 模组**（`05c6:9025`，域格 CLM920），
-与 PCIe 控制器无关（PCIe PHY 在该板上不工作，官方 Android DTB 亦为 disabled）。主线 Armbian
-没有厂商 `rk-modem` 驱动，模组的供电/复位脚默认无人驱动，因此默认不上电、`lsusb` 看不到模组。
+板子的 mini-PCIe 插槽只走 USB 2.0，4G 模组是 **USB 模组 YUGA CLM920（05c6:9025）**，
+与 PCIe 控制器无关（PCIe PHY 在该板上不工作，官方 Android DTB 亦为 disabled）。接口分布：
+interface 0=DIAG、1=ADB、2=Modem(PPP)、3=AT、4=RMNET/QMI。主线 Armbian 没有厂商 `rk-modem`
+驱动，供电/复位脚默认无人驱动，模组默认不上电、`lsusb` 看不到。
 
 参照官方 Android DTB 的 `rk-modem` 节点：
 
@@ -157,14 +158,13 @@ U-Boot 损坏时仍需用 `ai3399c-maskrom`（或短接点）进 MaskROM 兜底�
 
 | 内容 | 说明 |
 |---|---|
-| `/usr/local/sbin/ai3399c-4g-power` + `ai3399c-4g-power.service` | 开机时通过 GPIO sysfs 找到 `gpio1` 芯片基址，导出 line 3（vbat）与 line 2（reset）：reset 拉低 → vbat 拉高 → 1s 后 reset 高脉冲 1s → 拉低释放，随后最多等 20s 确认 USB 出现 `05c6` 设备（未出现则再补一次复位脉冲）。服务 enabled，`RemainAfterExit=yes`，排在 `network-pre.target` 之前。 |
-| `/usr/local/sbin/ai3399c-4g` | 辅助命令：`status`（GPIO/USB/wwan0/mmcli 状态）、`power`（手动重新上电复位）、`connect <APN> [名字]`（创建并启用 NetworkManager GSM 连接）、`disconnect [名字]`。 |
-| ModemManager + libqmi-utils | 由工作流在 `rootfs` 中 chroot `apt-get install` 预装并 `systemctl enable ModemManager.service`（`mmcli`、`qmicli` 可用；NetworkManager 已自带，通过 ModemManager 管理 wwan）。 |
+| `/usr/local/sbin/ai3399c-4g-power` + `ai3399c-4g-power.service`（enabled） | 开机通过 GPIO sysfs 定位 `gpio1` 芯片基址，导出 line 3（vbat）与 line 2（reset）：reset 低 → vbat 高 → 1s 后 reset 高脉冲 1s → 拉低；随后最多等 20s 确认 USB 出现 `05c6`（未出现再补一次复位）。排在 `network-pre.target` 之前。 |
+| `/etc/udev/rules.d/90-ai3399c-4g.rules` + `/usr/local/sbin/ai3399c-4g-bind` | 对 05c6:9025 的 USB 事件：① 设 `ID_MM_DEVICE_IGNORE=1` 让 ModemManager 不碰该模组（**实测 ModemManager 1.24 的 QMI 探测会让 CLM920 旧固件约 5–25 秒后 USB 复位掉线反复循环**，模组停用 MM 后长期稳定）；② 调 `option` 驱动 `new_id` 绑定接口 0–3 → `/dev/ttyUSB*`（Modem/PPP 口 + AT 口），接口 4 仍由 `qmi_wwan` 管（`wwan0`，PPP 路径不用它）。 |
+| `/etc/ppp/peers/ai3399c-4g` + `/etc/chatscripts/ai3399c-4g-connect` + `/usr/local/sbin/ai3399c-4g` | 按域格官方 Linux 文档的 option + pppd 拨号路径：`ai3399c-4g status`（GPIO/USB/AT/PPP 状态，附带 ATI/CPIN/CSQ）、`ai3399c-4g power`（手动重新上电复位）、`ai3399c-4g at 'AT+CSQ'`（发 AT 指令）、`ai3399c-4g connect [APN]`（写 chat 脚本 `AT+CGDCONT=1,"IP","<APN>"` 后 `ATD*99***1#` 拨号，APN 保存到 `/etc/ai3399c-4g.conf`；移动 cmnet / 联通 3gnet / 电信 ctnet 等）、`ai3399c-4g disconnect`。日志 `/var/log/ai3399c-4g-ppp.log`。 |
+| 预装软件包（工作流 chroot apt 安装进 rootfs） | `ppp`（pppd/chat）、`modemmanager` + `libqmi-utils`（`mmcli`/`qmicli` 诊断；MM 对该模组由 udev 规则忽略）。 |
 
-实测（6.18.71）：服务或手动脚本执行后约 15–20 秒模组在 USB 枚举为 `05c6:9025`
-（YUGA Incorporated / Shanghai Yuge），内核自动加载 `qmi_wwan`，生成 `cdc-wdm0` 与 `wwan0`。
-SIM 卡需插在模组卡槽，并在板上用 `ai3399c-4g connect <APN>`（或 `nmcli`/`mmcli`）拨号；
-未插 SIM 时 `mmcli -L` 仍可看到模组，但无法注册网络。
-
-注意：开机时 4G 模组枚举需要约 15–20 秒，期间 `mmcli -L`/`ai3399c-4g status` 可能暂时看不到模组；
-`ai3399c-4g-status` 可通过 `systemctl status ai3399c-4g-power` 或 `journalctl -u ai3399c-4g-power` 查看结果。
+实测（6.18.71）：服务执行后约 15–20 秒模组枚举；option 绑定后 `ttyUSB6`=Modem/PPP、`ttyUSB7`=AT；
+`ATI` 返回 `Manufacturer: Yuga Co.,Ltd. / Model: CLM920_NC5 / Revision: CLM920_NC5-V1.4`，
+`AT+CPIN?` 返回 `+CPIN: READY`；ModemManager 忽略该设备后模组不再周期性 USB 复位；
+`ai3399c-4g connect` 能完成 ATE0 → `AT+CGDCONT` → `ATD*99***1#` 流程（本测试台无天线/未注册，
+`AT+CSQ` 为 99，因此拨号在 ATD 处返回 ERROR，属预期；插好 SIM 及天线并填对 APN 后即可 ppp0 上网）。

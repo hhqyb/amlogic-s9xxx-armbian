@@ -1,17 +1,21 @@
 #!/bin/bash
 #===========================================================================
-# ai3399c-4g - power/status/connect helper for the AI3399-C onboard 4G modem
+# ai3399c-4g - power / status / AT / PPP dial helper for the AI3399-C 4G modem
 #
-# The modem is a USB QMI device (YUGA CLM920, 05c6:9025) in the mini-PCIe
-# slot.  ai3399c-4g-power.service powers it on and resets it at boot; this
-# tool shows its state and creates NetworkManager GSM connections on top of
-# ModemManager (both installed in the image).
+# The mini-PCIe modem is a USB 2.0 device: YUGA CLM920 (05c6:9025).
+#   interface 0=DIAG 1=ADB 2=Modem(PPP) 3=AT  (option driver -> ttyUSB*)
+#   interface 4=RMNET/QMI (qmi_wwan -> wwan0/cdc-wdm0)
+# ai3399c-4g-power.service powers/resets it at boot (GPIO1_A3 vbat,
+# GPIO1_A2 reset); udev binds the option ports and keeps ModemManager away
+# (the old CLM920 firmware resets under ModemManager's QMI probing).
+# Dialing uses the vendor-recommended option + pppd/chat path.
 #
 # Usage:
 #   ai3399c-4g status
 #   ai3399c-4g power
-#   ai3399c-4g connect <APN> [connection-name]
-#   ai3399c-4g disconnect [connection-name]
+#   ai3399c-4g at [AT command]        (default: ATI; e.g. ai3399c-4g at 'AT+CSQ')
+#   ai3399c-4g connect [APN]          (APN is saved in /etc/ai3399c-4g.conf)
+#   ai3399c-4g disconnect
 #===========================================================================
 set -u
 
@@ -26,6 +30,46 @@ cmd="${1:-status}"
 case "$cmd" in
     -h|--help|help) usage 0 ;;
 esac
+
+find_usb_dev() {
+    for d in /sys/bus/usb/devices/*; do
+        [ -f "$d/idVendor" ] || continue
+        if [ "$(cat "$d/idVendor" 2>/dev/null)" = "05c6" ] && [ "$(cat "$d/idProduct" 2>/dev/null)" = "9025" ]; then
+            basename "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+tty_for_if() {
+    # $1 = usb device basename (e.g. 2-1.3), $2 = interface number
+    for i in /sys/bus/usb/devices/${1}:1.${2}; do
+        [ -d "$i" ] || continue
+        for t in "$i"/ttyUSB*; do
+            [ -e "$t" ] || continue
+            basename "$t"
+            return 0
+        done
+    done
+    return 1
+}
+
+# send an AT command to a ttyUSB port and print the reply
+at_send() {
+    port="$1"; cmdline="$2"
+    outf=$(mktemp /tmp/ai4g_at.XXXXXX)
+    stty -F "/dev/${port}" raw -echo 115200 2>/dev/null || true
+    timeout 2.5 cat "/dev/${port}" > "${outf}" 2>/dev/null &
+    cpid=$!
+    sleep 0.2
+    printf '%s\r' "${cmdline}" > "/dev/${port}" 2>/dev/null
+    sleep 0.9
+    kill "${cpid}" 2>/dev/null || true
+    wait "${cpid}" 2>/dev/null || true
+    tr -d '\r' < "${outf}" 2>/dev/null | sed '/^[[:space:]]*$/d'
+    rm -f "${outf}"
+}
 
 case "$cmd" in
     status)
@@ -45,51 +89,120 @@ case "$cmd" in
         else
             echo "gpio1 chip not found"
         fi
+
         echo "== USB =="
-        vid=$(cat /sys/bus/usb/devices/*/idVendor 2>/dev/null | grep -c '^05c6$' || true)
-        if [ "${vid:-0}" -gt 0 ]; then
-            for d in /sys/bus/usb/devices/*; do
-                [ "$(cat "$d/idVendor" 2>/dev/null)" = "05c6" ] && echo "modem: $(basename "$d") $(cat "$d/idVendor")/$(cat "$d/idProduct") $(cat "$d/product" 2>/dev/null) $(cat "$d/manufacturer" 2>/dev/null)"
-            done
+        dev=$(find_usb_dev || true)
+        if [ -n "${dev:-}" ]; then
+            echo "modem: ${dev} 05c6:9025 $(cat /sys/bus/usb/devices/${dev}/product 2>/dev/null) / $(cat /sys/bus/usb/devices/${dev}/manufacturer 2>/dev/null)"
+            tty_at=$(tty_for_if "$dev" 3 || true)
+            tty_ppp=$(tty_for_if "$dev" 2 || true)
+            echo "AT port: ${tty_at:-not bound}    PPP/Modem port: ${tty_ppp:-not bound}"
+            [ -e /sys/bus/usb/devices/${dev}:1.4/net/wwan0 ] && echo "QMI netdev: wwan0 (not used for PPP)"
         else
-            echo "modem: not enumerated (05c6 not on USB) -- run 'ai3399c-4g power'"
+            echo "modem: not enumerated (05c6:9025 not on USB) -- run 'ai3399c-4g power'"
+            tty_at=""; tty_ppp=""
         fi
-        echo "== interfaces =="
-        ls /dev/cdc-wdm* 2>/dev/null || echo "no /dev/cdc-wdm*"
-        ip -br link 2>/dev/null | grep -E 'wwan|usb|eth' || true
-        echo "== ModemManager =="
-        if command -v mmcli >/dev/null 2>&1; then
-            mmcli -L 2>&1
-            for m in /org/freedesktop/ModemManager1/Modem/*; do
-                [ -e "$m" ] || continue
-                idx="${m##*/}"
-                mmcli -m "$idx" 2>&1 | grep -E '^\s+(State|Signal|Operator|Manufacturer|Model|Revision|Access technology|SIM|Registered|Enabled|Method)' | head -15
-                break
-            done
+        if [ -n "${tty_at:-}" ] && [ -n "${tty_ppp:-}" ]; then
+            echo "== AT (via /dev/${tty_at}) =="
+            at_send "$tty_at" "ATI" | head -4
+            at_send "$tty_ppp" "AT+CPIN?" | head -3
+            at_send "$tty_ppp" "AT+CSQ" | head -3
+            at_send "$tty_ppp" "AT+CGDCONT?" | head -3
+        fi
+
+        echo "== PPP =="
+        if command -v pppd >/dev/null 2>&1; then
+            if [ -f /run/ppp-ai3399c-4g.pid ] && kill -0 "$(cat /run/ppp-ai3399c-4g.pid 2>/dev/null)" 2>/dev/null; then
+                echo "pppd: running (pid $(cat /run/ppp-ai3399c-4g.pid))"
+            else
+                echo "pppd: not running"
+            fi
+            ip -4 addr show ppp0 2>/dev/null | grep -E 'inet |ppp0' || echo "ppp0: no IPv4"
+            [ -f /etc/ai3399c-4g.conf ] && grep -E '^APN=' /etc/ai3399c-4g.conf 2>/dev/null
         else
-            echo "mmcli not installed"
+            echo "pppd not installed"
         fi
-        echo "== ai3399c-4g-power.service =="
-        systemctl is-enabled ai3399c-4g-power.service 2>&1
-        systemctl is-active ai3399c-4g-power.service 2>&1
+
+        echo "== services =="
+        echo "4g-power: $(systemctl is-enabled ai3399c-4g-power.service 2>&1)/$(systemctl is-active ai3399c-4g-power.service 2>&1)"
+        echo "ModemManager: $(systemctl is-active ModemManager.service 2>&1) (CLM920 is ignored by udev rule)"
         ;;
     power)
         exec /usr/local/sbin/ai3399c-4g-power
         ;;
+    at)
+        shift || true
+        dev=$(find_usb_dev || true)
+        [ -n "${dev:-}" ] || { echo "modem not enumerated; run 'ai3399c-4g power'"; exit 1; }
+        tty_at=$(tty_for_if "$dev" 3 || true)
+        tty_at="${tty_at:-$(tty_for_if "$dev" 2 || true)}"
+        [ -n "${tty_at:-}" ] || { echo "no AT/modem ttyUSB bound (udev rule 90-ai3399c-4g.rules)"; exit 1; }
+        q="$*"; [ -n "$q" ] || q="ATI"
+        at_send "$tty_at" "$q"
+        ;;
     connect)
         apn="${2:-}"
-        name="${3:-4g}"
-        [ -n "$apn" ] || { echo "用法: ai3399c-4g connect <APN> [连接名]" >&2; exit 1; }
-        if ! command -v nmcli >/dev/null 2>&1; then
-            echo "错误: 未安装 NetworkManager (nmcli)" >&2; exit 1
+        if [ -z "$apn" ] && [ -f /etc/ai3399c-4g.conf ]; then
+            apn=$(sed -n 's/^APN=//p' /etc/ai3399c-4g.conf | head -1)
         fi
-        nmcli radio wwan on 2>/dev/null || true
-        nmcli connection delete "$name" >/dev/null 2>&1 || true
-        nmcli connection add type gsm ifname '*' con-name "$name" apn "$apn" || exit 1
-        nmcli connection up "$name"
+        [ -n "$apn" ] || { echo "用法: ai3399c-4g connect <APN>  (移动 cmnet / 联通 3gnet / 电信 ctnet 等)" >&2; exit 1; }
+        case "$apn" in *[!A-Za-z0-9._-]*) echo "非法 APN: $apn" >&2; exit 1 ;; esac
+
+        command -v pppd >/dev/null 2>&1 && command -v chat >/dev/null 2>&1 || { echo "pppd/chat 未安装" >&2; exit 1; }
+        dev=$(find_usb_dev || true)
+        if [ -z "${dev:-}" ]; then
+            echo "模组未枚举，执行 ai3399c-4g-power ..."
+            /usr/local/sbin/ai3399c-4g-power
+            dev=$(find_usb_dev || true)
+        fi
+        [ -n "${dev:-}" ] || { echo "找不到 4G 模组 (05c6:9025)" >&2; exit 1; }
+        tty_ppp=$(tty_for_if "$dev" 2 || true)
+        [ -n "${tty_ppp:-}" ] || { echo "PPP 口未绑定（检查 udev 规则/option 驱动）" >&2; exit 1; }
+
+        printf 'APN=%s\n' "$apn" > /etc/ai3399c-4g.conf
+        cat > /etc/chatscripts/ai3399c-4g-connect <<CHAT
+TIMEOUT 30
+ABORT "NO CARRIER"
+ABORT "NO DIALTONE"
+ABORT "BUSY"
+ABORT "ERROR"
+ECHO ON
+"" AT
+OK ATE0
+OK AT+CGDCONT=1,"IP","${apn}"
+OK ATD*99***1#
+CONNECT ""
+CHAT
+        sed -i -E "s|^/dev/ttyUSB[0-9]+|/dev/${tty_ppp}|" /etc/ppp/peers/ai3399c-4g
+
+        # stop any previous instance
+        if [ -f /run/ppp-ai3399c-4g.pid ]; then kill "$(cat /run/ppp-ai3399c-4g.pid)" 2>/dev/null || true; sleep 1; fi
+        pkill -f 'pppd call ai3399c-4g' 2>/dev/null || true
+        : > /var/log/ai3399c-4g-ppp.log
+        echo "拨号中: APN=${apn} port=/dev/${tty_ppp} ..."
+        pppd call ai3399c-4g 2>>/var/log/ai3399c-4g-ppp.log || true
+
+        ok=0
+        for i in $(seq 1 35); do
+            if ip -4 addr show ppp0 2>/dev/null | grep -q 'inet '; then ok=1; break; fi
+            sleep 1
+        done
+        if [ "$ok" = 1 ]; then
+            echo "4G 已连接:"
+            ip -4 addr show ppp0 | grep -E 'inet '
+            ip route show default | head -3
+            echo "日志: /var/log/ai3399c-4g-ppp.log"
+            exit 0
+        fi
+        echo "4G 尚未连接（可能无信号/SIM 未注册/APN 不对）；pppd 仍在后台重试（persist）。"
+        echo "查看: tail -20 /var/log/ai3399c-4g-ppp.log  或  ai3399c-4g status"
+        tail -8 /var/log/ai3399c-4g-ppp.log 2>/dev/null
+        exit 1
         ;;
     disconnect)
-        nmcli connection down "${2:-4g}"
+        if [ -f /run/ppp-ai3399c-4g.pid ]; then kill "$(cat /run/ppp-ai3399c-4g.pid)" 2>/dev/null || true; fi
+        pkill -f 'pppd call ai3399c-4g' 2>/dev/null || true
+        echo "已停止 pppd (ai3399c-4g)"
         ;;
     *)
         echo "未知命令: $cmd" >&2
