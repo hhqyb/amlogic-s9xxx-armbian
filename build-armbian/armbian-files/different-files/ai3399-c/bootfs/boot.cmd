@@ -28,10 +28,15 @@ fi
 if test -e ${devtype} ${devnum} ${prefix}recovery.flag; then
 	echo "AI3399C: recovery.flag found -> booting recovery console"
 	if load ${devtype} ${devnum} ${ramdisk_addr_r} ${prefix}recovery/initrd.cpio.gz; then
-		load ${devtype} ${devnum} ${kernel_addr_r} ${prefix}Image
-		load ${devtype} ${devnum} ${fdt_addr_r} ${prefix}dtb/${fdtfile}
-		setenv bootargs "console=tty1 console=ttyS2,1500000 consoleblank=0 loglevel=4"
-		booti ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}
+		# booti needs the bare cpio.gz ramdisk as <addr>:<size>, otherwise
+		# the ramdisk is not passed to the kernel (verified on this board).
+		setenv rd_size ${filesize}
+		if load ${devtype} ${devnum} ${kernel_addr_r} ${prefix}Image; then
+			if load ${devtype} ${devnum} ${fdt_addr_r} ${prefix}dtb/${fdtfile}; then
+				setenv bootargs "console=tty1 console=ttyS2,1500000 consoleblank=0 loglevel=4"
+				booti ${kernel_addr_r} ${ramdisk_addr_r}:${rd_size} ${fdt_addr_r}
+			fi
+		fi
 	fi
 	echo "AI3399C: recovery boot failed, continuing normal boot"
 fi

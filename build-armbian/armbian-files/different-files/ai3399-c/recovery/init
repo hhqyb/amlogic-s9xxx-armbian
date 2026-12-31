@@ -2,7 +2,7 @@
 # AI3399-C built-in recovery console (initramfs PID 1)
 #
 # - feeds the onboard MCU watchdog (I2C0 addr 0x70 <- 0x20 0x01 every 10 s)
-# - brings up eth0 (DHCP, static fallback 192.168.100.250/24)
+# - brings up eth0 (DHCP, static fallback 192.168.100.251/24)
 # - serves the web flashing console on port 80 (busybox httpd + CGI)
 
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
