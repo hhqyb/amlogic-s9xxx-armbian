@@ -318,9 +318,10 @@ jobs:
           test -x /builder/verify-root/usr/local/sbin/ai3399c-recovery || { echo "missing ai3399c-recovery"; exit 1; }
           echo "ok executable: usr/local/sbin/ai3399c-recovery"
           echo "== 4G modem support =="
+          # pppd is 4750 root:dip, so check executability as root
           for f in usr/local/sbin/ai3399c-4g-power usr/local/sbin/ai3399c-4g usr/local/sbin/ai3399c-4g-bind \
                    usr/bin/mmcli usr/bin/qmicli usr/sbin/ModemManager usr/sbin/pppd usr/sbin/chat; do
-            test -x "/builder/verify-root/${f}" || { echo "missing executable: ${f}"; exit 1; }
+            sudo test -x "/builder/verify-root/${f}" || { echo "missing executable: ${f}"; exit 1; }
             echo "ok executable: ${f}"
           done
           for f in etc/udev/rules.d/90-ai3399c-4g.rules etc/ppp/peers/ai3399c-4g etc/chatscripts/ai3399c-4g-connect; do
